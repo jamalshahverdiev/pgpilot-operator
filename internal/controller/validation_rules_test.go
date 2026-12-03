@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	pgpilotv1 "github.com/jamalshahverdiev/pgpilot-operator/api/v1"
@@ -749,9 +750,11 @@ var _ = Describe("CRD validation rules", func() {
 		It("refuses turning TLS off under certificates that are named", func() {
 			obj := stored(monitor("tls-then-off", verified,
 				set(map[string]any{"name": "pg-ca"}, "database", "tls", "caSecretRef")))
-			Expect(unstructured.SetNestedField(obj.Object, "disable", "spec", "database", "sslmode")).To(Succeed())
-			err := k8sClient.Update(context.TODO(), obj)
-			Expect(err).To(HaveOccurred())
+			// A patch, which carries no resourceVersion: an update could meet
+			// the status write of the operator and be refused for that.
+			err := k8sClient.Patch(context.TODO(), obj, client.RawPatch(types.MergePatchType,
+				[]byte(`{"spec":{"database":{"sslmode":"disable"}}}`)))
+			Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got: %v", err)
 			Expect(err.Error()).To(ContainSubstring("tls.caSecretRef needs sslmode"))
 		})
 
@@ -1037,6 +1040,94 @@ var _ = Describe("CRD validation rules", func() {
 			expectRejected(monitor("twice", set([]any{
 				map[string]any{"name": "PGAPPNAME", "value": "a"}, map[string]any{"name": "PGAPPNAME", "value": "b"},
 			}, "env")), "spec.env[1]", "Duplicate value")
+		})
+	})
+
+	// ------------------------------------------------------------------
+	// How the ServiceMonitor of a monitor is generated.
+	Describe("the ServiceMonitor", func() {
+		It("accepts the settings and defaults enabled to true", func() {
+			got := stored(monitor("scraped", set(map[string]any{
+				"interval": "15s", "scrapeTimeout": "10s",
+				"labels": map[string]any{"release": "kube-prometheus-stack", "example.com/team": "data", "empty": ""},
+			}, "serviceMonitor")))
+			enabled, found, _ := unstructured.NestedBool(got.Object, "spec", "serviceMonitor", "enabled")
+			Expect(found).To(BeTrue())
+			Expect(enabled).To(BeTrue())
+		})
+
+		It("accepts it turned off, and empty", func() {
+			expectAccepted(monitor("off", set(map[string]any{"enabled": false}, "serviceMonitor")))
+			expectAccepted(monitor("empty", set(map[string]any{}, "serviceMonitor")))
+			// No block, no default: a monitor that says nothing stays as it is stored.
+			got := stored(monitor("silent"))
+			_, found, _ := unstructured.NestedMap(got.Object, "spec", "serviceMonitor")
+			Expect(found).To(BeFalse())
+		})
+
+		DescribeTable("holds interval and scrapeTimeout to durations Prometheus can use",
+			func(field, value string, accepted bool) {
+				obj := monitor("durations", set(map[string]any{"interval": "5m", field: value}, "serviceMonitor"))
+				if field == "interval" {
+					obj = monitor("durations", set(map[string]any{field: value, "scrapeTimeout": "1s"}, "serviceMonitor"))
+				}
+				if accepted {
+					expectAccepted(obj)
+				} else {
+					expectRejected(obj, "spec.serviceMonitor."+field)
+				}
+			},
+			Entry("an interval of a second", "interval", "1s", true),
+			// Prometheus returns a series for five minutes after its last
+			// sample: a longer interval leaves gaps in every one.
+			Entry("an interval of five minutes", "interval", "5m", true),
+			Entry("an interval beyond five minutes", "interval", "5m1s", false),
+			Entry("an interval of an hour", "interval", "1h", false),
+			Entry("an interval written in minutes and seconds", "interval", "1m30s", true),
+			Entry("an interval below a second", "interval", "500ms", false),
+			Entry("an interval of zero", "interval", "0s", false),
+			Entry("an interval that is no duration", "interval", "soon", false),
+			Entry("an interval without a unit", "interval", "30", false),
+			Entry("a negative interval", "interval", "-30s", false),
+			Entry("a timeout of a second", "scrapeTimeout", "1s", true),
+			Entry("a timeout of five minutes", "scrapeTimeout", "5m", true),
+			Entry("a timeout beyond five minutes", "scrapeTimeout", "301s", false),
+			Entry("a timeout below a second", "scrapeTimeout", "999ms", false),
+			Entry("a timeout that is no duration", "scrapeTimeout", "10 seconds", false),
+		)
+
+		// Prometheus refuses a scrape configuration whose timeout is longer
+		// than its interval, and with it the whole ServiceMonitor.
+		DescribeTable("keeps scrapeTimeout within the interval",
+			func(settings map[string]any, accepted bool) {
+				obj := monitor("timeout", set(settings, "serviceMonitor"))
+				if accepted {
+					expectAccepted(obj)
+				} else {
+					expectRejected(obj, "scrapeTimeout must not be longer than interval, which is 30s unless it is set")
+				}
+			},
+			Entry("as long as the interval", map[string]any{"interval": "15s", "scrapeTimeout": "15s"}, true),
+			Entry("longer than the interval", map[string]any{"interval": "15s", "scrapeTimeout": "16s"}, false),
+			Entry("as long as the default interval", map[string]any{"scrapeTimeout": "30s"}, true),
+			Entry("longer than the default interval", map[string]any{"scrapeTimeout": "31s"}, false),
+			// The default timeout gives way to a shorter interval: nothing to refuse.
+			Entry("an interval below the default timeout", map[string]any{"interval": "5s"}, true),
+			Entry("the same in other units", map[string]any{"interval": "1m", "scrapeTimeout": "60000ms"}, true),
+		)
+
+		DescribeTable("holds its labels to what a label can be",
+			func(labels map[string]any, fragment string) {
+				expectRejected(monitor("labels", set(map[string]any{"labels": labels}, "serviceMonitor")), fragment)
+			},
+			Entry("a key that is no label key", map[string]any{"not a key": "x"}, "label keys must be valid Kubernetes label keys"),
+			Entry("a value that is no label value", map[string]any{"release": "not a value!"}, "spec.serviceMonitor.labels"),
+			Entry("a key of the operator's", map[string]any{"pgpilot.io/monitor": "other"}, "reserved for the operator"),
+			Entry("more than 32", stringMap(33), "spec.serviceMonitor.labels"),
+		)
+
+		It("accepts 32 labels", func() {
+			expectAccepted(monitor("many-labels", set(map[string]any{"labels": stringMap(32)}, "serviceMonitor")))
 		})
 	})
 

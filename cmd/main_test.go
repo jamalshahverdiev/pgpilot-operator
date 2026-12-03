@@ -82,6 +82,27 @@ func TestControllerOptionsFor(t *testing.T) {
 		t.Errorf("--collector-run-as-user=none: %+v, %v", options, err)
 	}
 
+	// The list of allowed repositories arrives as a policy.
+	withList := commandLine{
+		collectorRunAsUser:       "auto",
+		allowedImageRepositories: "registry.example.com/mirror/, ghcr.io/acme/pgwatch",
+	}
+	options, err = controllerOptionsFor(withList, false, kubernetes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := options.ImagePolicy.String(); got != "ghcr.io/acme/pgwatch, registry.example.com/mirror/" {
+		t.Errorf("--allowed-image-repositories gives the policy %q", got)
+	}
+	if options, err = controllerOptionsFor(defaults, false, kubernetes); err != nil || options.ImagePolicy.Restricts() {
+		t.Errorf("without the flag: policy %q, %v", options.ImagePolicy.String(), err)
+	}
+	withTag := commandLine{collectorRunAsUser: "auto", allowedImageRepositories: "ghcr.io/acme/pgwatch:6.2.0"}
+	if _, err := controllerOptionsFor(withTag, false, kubernetes); err == nil ||
+		!strings.Contains(err.Error(), "--allowed-image-repositories") {
+		t.Errorf("a list with a tag in it: %v", err)
+	}
+
 	// What cannot be run with is refused before anything is started.
 	for name, flags := range map[string]commandLine{
 		"a user that is none":            {collectorRunAsUser: "root"},

@@ -89,6 +89,14 @@ type PodOption func(*podSettings)
 
 type podSettings struct {
 	runAsUser *int64
+	image     string
+}
+
+// Image sets the image of the pgwatch container in place of the one the
+// monitor's spec.image reads as; empty leaves that one. It is how the image
+// an ImagePolicy allowed gets into the pod with its registry written out.
+func Image(image string) PodOption {
+	return func(s *podSettings) { s.image = image }
 }
 
 // RunAsUser sets the user of the pgwatch container; nil leaves it to the
@@ -129,7 +137,7 @@ func BuildDeployment(
 
 	container := corev1.Container{
 		Name:  containerName,
-		Image: containerImage(monitor),
+		Image: orDefault(settings.image, containerImage(monitor)),
 		// Left empty when the monitor names none: the API server then
 		// decides by the tag, as it does for any pod.
 		ImagePullPolicy: monitor.Spec.Image.PullPolicy,

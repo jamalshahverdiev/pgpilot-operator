@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+### Which images run, and how they are scraped
+
+- **A list of allowed image repositories.** A monitor names the image of its
+  collector (`spec.image.repository`) and the operator ran whatever it named:
+  permission to write a PgpilotMonitor was permission to run any image in its
+  namespace. `collector.allowedImageRepositories` in the chart
+  (`--allowed-image-repositories`) limits the collectors to the operator's
+  default repository and the ones listed, a repository
+  (`registry.example.com/mirror/pgwatch`) or everything below a beginning
+  that ends in `/` (`registry.example.com/mirror/`). A monitor that asks for
+  another image reports `ImageNotAllowed` and nothing is rolled out for it;
+  a collector that names such an image is removed. Every tag of the default
+  repository, `cybertecpostgresql/pgwatch` on Docker Hub, stays allowed: the
+  list cannot exclude it. The list is empty by default, and nothing changes
+  until it is set.
+- `spec.serviceMonitor` sets how the ServiceMonitor of a monitor is
+  generated: `interval` and `scrapeTimeout` in place of the fixed 30s and
+  10s, `labels` for the ServiceMonitor alone (the `release:` label a
+  kube-prometheus-stack selects by), and `enabled: false` for a monitor that
+  is scraped another way and would otherwise be scraped twice. The interval
+  can be at most `5m`, beyond which Prometheus shows gaps in every series.
+
+Upgrade notes:
+
+- **Turning the list on removes collectors.** The Deployment of a monitor
+  that asks for an image that is not allowed, or that is held up for another
+  reason, is deleted when it names such an image, however long it has run.
+  See what the Deployments name and what the monitors ask for first; both
+  commands, and the two limits of the check (a pod of a stuck rollout, an
+  admission policy that rewrites images), are in `docs/troubleshooting.md`
+  under `ImageNotAllowed`. An entry that would not mean what it says (a
+  registry without its `/`, upper case) keeps the operator from starting.
+- **Turning the list on replaces the collector pods whose image names no
+  registry, and taking it away replaces them again.** That is every monitor
+  on the default image. Under a list the pods name the registry of their
+  image (`docker.io/cybertecpostgresql/pgwatch:6.2.0` in place of
+  `cybertecpostgresql/pgwatch:6.2.0`), so that the image a container runtime
+  pulls is the one that was judged, whatever it makes of a name without a
+  registry. A node that resolves such names to a mirror of Docker Hub no
+  longer does for the collectors: configure the mirror for `docker.io`, or
+  name the mirror in the monitors and on the list.
+- The generated ServiceMonitors are unchanged for monitors that do not set
+  `spec.serviceMonitor`.
+
 ### Where the collector pod runs, and as whom
 
 - `spec.scheduling` places the collector pod: `nodeSelector`, `tolerations`,

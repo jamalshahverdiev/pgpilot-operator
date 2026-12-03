@@ -310,13 +310,21 @@ func TestOptions_ReachTheMonitorReconciler(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy, err := builder.ParseImagePolicy([]string{"registry.example.com/mirror/"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	opts := Options{
 		ServiceMonitorEnabled: true,
 		CredentialsRecheck:    7 * time.Minute,
 		CredentialsRetry:      11 * time.Second,
 		CollectorRunAsUser:    user,
+		ImagePolicy:           policy,
 	}
 	r := opts.monitorReconciler()
+	if r.ImagePolicy.String() != "registry.example.com/mirror/" {
+		t.Errorf("the image policy of the options is %q, that of the reconciler %q", policy, r.ImagePolicy)
+	}
 	if !r.ServiceMonitorEnabled || r.CredentialsRecheck != 7*time.Minute || r.CredentialsRetry != 11*time.Second {
 		t.Errorf("reconciler %+v", r)
 	}

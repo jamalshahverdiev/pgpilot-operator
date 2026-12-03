@@ -229,6 +229,7 @@ var valueSets = map[string][]string{
 	"fullnameOverride":             {"--set", "fullnameOverride=custom-name"},
 	"credentials recheck interval": {"--set", "credentials.recheckInterval=1m"},
 	"collector user":               {"--set", "collector.runAsUser=none"},
+	"allowed image repositories":   {"--set", "collector.allowedImageRepositories={ghcr.io/acme/,quay.io/acme/pgwatch}"},
 	"stored image tag kept":        {"--set", "migrations.storedImageTag=false"},
 	"image tag override":           {"--set", "image.tag=v9.9.9"},
 	"image repository override":    {"--set", "image.repository=registry.example.com/mirror/pgpilot-operator"},
@@ -827,4 +828,75 @@ func valuesFile(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+// The repositories a monitor may take its image from are a list in the
+// values and one flag of the operator.
+func TestRender_AllowedImageRepositories(t *testing.T) {
+	const flag = "--allowed-image-repositories"
+	find := func(args []string) []string {
+		var found []string
+		for _, a := range args {
+			if strings.HasPrefix(a, flag) {
+				found = append(found, a)
+			}
+		}
+		return found
+	}
+
+	for name, set := range map[string][]string{
+		"by default":                 {},
+		"an empty list":              {"--set-json", `collector={"allowedImageRepositories":[]}`},
+		"the whole block is missing": {"--set", "collector=null"},
+		"null":                       {"--set", "collector.allowedImageRepositories=null"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := find(managerArgs(t, render(t, set...))); len(got) != 0 {
+				t.Errorf("renders %q; without a list the flag must be absent, and every image allowed", got)
+			}
+		})
+	}
+
+	t.Run("a list", func(t *testing.T) {
+		values := valuesFile(t, "collector:\n  allowedImageRepositories:\n"+
+			"    - registry.example.com/mirror/\n    - ghcr.io/acme/pgwatch\n    - internal:5000/pgwatch\n")
+		with := managerArgs(t, render(t, "-f", values))
+		want := flag + "=registry.example.com/mirror/,ghcr.io/acme/pgwatch,internal:5000/pgwatch"
+		if got := find(with); len(got) != 1 || got[0] != want {
+			t.Errorf("args = %v, want exactly one %s", with, want)
+		}
+		var rest []string
+		for _, a := range with {
+			if !strings.HasPrefix(a, flag) {
+				rest = append(rest, a)
+			}
+		}
+		if without := managerArgs(t, render(t)); strings.Join(rest, " ") != strings.Join(without, " ") {
+			t.Errorf("other arguments changed:\n with:    %v\n without: %v", rest, without)
+		}
+	})
+
+	t.Run("one entry with --set", func(t *testing.T) {
+		got := find(managerArgs(t, render(t, "--set", "collector.allowedImageRepositories={ghcr.io/acme/}")))
+		if len(got) != 1 || got[0] != flag+"=ghcr.io/acme/" {
+			t.Errorf("args %v", got)
+		}
+	})
+
+	// A list that is not one would reach the operator as something else:
+	// a string as one entry that happens to work, a comma as two.
+	for name, value := range map[string]string{
+		"a string, not a list":    `collector={"allowedImageRepositories":"ghcr.io/acme/"}`,
+		"an entry with a comma":   `collector={"allowedImageRepositories":["ghcr.io/acme/,evil.io/"]}`,
+		"an entry with a blank":   `collector={"allowedImageRepositories":["ghcr.io/acme/ evil.io/"]}`,
+		"an empty entry":          `collector={"allowedImageRepositories":["ghcr.io/acme/",""]}`,
+		"an entry that is a map":  `collector={"allowedImageRepositories":[{"name":"ghcr.io/acme/"}]}`,
+		"an entry that is a bool": `collector={"allowedImageRepositories":[true]}`,
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			if out := renderFailure(t, "--set-json", value); !strings.Contains(out, "collector.allowedImageRepositories") {
+				t.Errorf("helm said:\n%s", out)
+			}
+		})
+	}
 }

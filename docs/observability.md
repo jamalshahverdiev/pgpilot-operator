@@ -72,10 +72,11 @@ scrape_configs:
 
 If prometheus-operator is installed, pgpilot-operator auto-detects it and creates a `ServiceMonitor` for each `PgpilotMonitor` whose Prometheus sink is enabled (the default).
 
-No extra configuration needed. The ServiceMonitor:
+The ServiceMonitor:
 - Selects the pgwatch Service by labels
 - Scrapes the `metrics` port
-- Uses `interval: 30s`, `scrapeTimeout: 10s`
+- Uses `interval: 30s`, `scrapeTimeout: 10s`, unless `spec.serviceMonitor` says
+  otherwise
 - Keeps the timestamps pgwatch gives its samples, see
   [below](#sample-timestamps-and-metrics-on-long-intervals)
 - Removes `exported_namespace` where it repeats the target's `namespace`
@@ -89,16 +90,69 @@ To verify:
 kubectl get servicemonitors -n my-team
 ```
 
-### Label-based Service discovery
+### The labels a Prometheus selects ServiceMonitors by
 
-If your Prometheus uses `serviceMonitorSelector`, ensure the Service labels match. You can add labels via `spec.serviceMetadata`:
+A Prometheus reads the ServiceMonitors its `serviceMonitorSelector` matches,
+and most installations set one. The `kube-prometheus-stack` chart selects by
+the name of its Helm release: a ServiceMonitor without `release: <that name>`
+exists and is never scraped. Give the label to the ServiceMonitor:
 
 ```yaml
 spec:
-  serviceMetadata:
+  serviceMonitor:
     labels:
       release: kube-prometheus-stack
 ```
+
+To see what your Prometheus selects:
+
+```bash
+kubectl get prometheus -A -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.serviceMonitorSelector}{"\n"}{end}'
+```
+
+The labels of `spec.serviceMetadata` are on the ServiceMonitor as well as on
+the Service, as they were before `spec.serviceMonitor` existed; a label given
+in both places has the value of `spec.serviceMonitor.labels`.
+
+### Scrape interval
+
+```yaml
+spec:
+  serviceMonitor:
+    interval: 15s
+    scrapeTimeout: 10s
+```
+
+pgwatch serves what it last collected. Scraping more often than a metric is
+collected returns the same sample again; it is stored once, because it
+carries the time of its collection. Scraping less often misses the samples
+in between. How often a metric is collected is its interval in the preset:
+60 seconds at the least in `minimal`, `basic` and `standard`, 30 seconds for
+a few metrics of the `exhaustive` presets and `full`, and minutes to hours
+for many others.
+
+The interval can be at most `5m`. Prometheus returns a series for five
+minutes after its last sample, and the samples carry the time of their
+collection: scraped less often than about every four minutes, every series
+has gaps. See [Sample timestamps and metrics on long
+intervals](#sample-timestamps-and-metrics-on-long-intervals).
+
+### Without a ServiceMonitor
+
+Where the collector is scraped another way, by the pod or Service
+annotations above for example, a Prometheus (or an agent that converts
+ServiceMonitors) that also selects the ServiceMonitor scrapes every series a
+second time under another `job`, and every `sum()` doubles. Turn the
+ServiceMonitor of such a monitor off:
+
+```yaml
+spec:
+  serviceMonitor:
+    enabled: false
+```
+
+The operator removes the one it had generated and records a
+`ScrapeTargetRemoved` event.
 
 ## Service annotations for direct scrape
 

@@ -30,6 +30,7 @@ error):
 | `LibraryResolveFailed` | A referenced metric library is missing, see below |
 | `InvalidMetric` | A metric definition, of a library or of the monitor itself, was stored before a validation rule existed and breaks it, see below |
 | `InvalidPreset` | See [Monitor reports InvalidPreset](#monitor-reports-invalidpreset) |
+| `ImageNotAllowed` | `spec.image` names an image that is not of a repository the operator is allowed to run, see below. Nothing is rolled out for the monitor until that is changed, and a collector that names such an image is removed |
 | `InvalidName` | The monitor's name does not fit the generated objects, see below |
 | `NoSinkEnabled` | Neither sink is in use: `spec.sinks.prometheus.enabled` is `false`, and `spec.sinks.grpc` is not enabled or has no `endpoint`. pgwatch exits at once without a sink, so no collector is generated. The API server refuses such a monitor today; this is one stored before it did, and the Deployment, Service and ServiceMonitor that release made for it are left as they are, the pod restarting. Enable a sink |
 | `NameConflict` | An object with the name of a generated one exists and is not this monitor's, see below |
@@ -54,7 +55,7 @@ what it is waiting for:
 - a missing Secret, Secret key or metric library, `InvalidCertificate` and
   `NameConflict`: every 30 seconds;
 - `ApplyRejected`: every five minutes;
-- `InvalidName`, `InvalidPreset`, `NoSinkEnabled`,
+- `InvalidName`, `InvalidPreset`, `NoSinkEnabled`, `ImageNotAllowed`,
   `GeneratedSecretReferenced` and a `SecretNotFound` for a name that no
   Secret can have: not until the monitor is changed;
 - `InvalidMetric`: not until the monitor, or the library that is named, is
@@ -86,6 +87,78 @@ still issuing appears on its own; the operator looks again every 30 seconds.
 because the field was stored before it had a meaning. The Secret has to be
 in the monitor's namespace and is named without one. The operator does not
 look again until the monitor is changed.
+
+### ImageNotAllowed
+
+The operator was started with a list of repositories the collectors may take
+their image from (`collector.allowedImageRepositories` in the chart,
+`--allowed-image-repositories`), and the image this monitor asks for is of
+another. The message names the image, its repository and the list. Every tag
+and digest of the operator's default repository, `cybertecpostgresql/pgwatch`
+on Docker Hub, is always allowed, and the list cannot exclude it: a monitor
+without `spec.image.repository` is not refused for its repository.
+
+Nothing is rolled out for the monitor while this lasts. To put it right:
+
+- Name an image of one of the listed repositories, or take
+  `spec.image.repository` out to run the operator's default.
+- The list holds repositories without a tag (`registry.example.com/mirror/pgwatch`)
+  and beginnings that end in `/` for everything below them
+  (`registry.example.com/mirror/`, `ghcr.io/`, `docker.io/` for all of
+  Docker Hub). In the list and in a monitor a name without a registry is
+  Docker Hub's: `acme/pgwatch` and `docker.io/acme/pgwatch` are the same.
+  A registry without the slash (`ghcr.io`) is refused when the operator
+  starts: it would read as a repository of that name.
+- `is not an image reference a container runtime can read`: repository and
+  tag together are not a valid reference (upper case, a blank, most tags
+  with a `/` in them). That is refused whatever the repository is, the
+  default included. Without a list the same monitor gets a pod that fails
+  with `InvalidImageName`.
+
+Under a list the pod names the registry of its image in full
+(`docker.io/cybertecpostgresql/pgwatch:6.2.0`, where it was
+`cybertecpostgresql/pgwatch:6.2.0`). Container runtimes do not agree on a
+name without a registry: containerd takes it for Docker Hub's, CRI-O asks
+the registries of its configuration in turn. Written out, the image that is
+pulled is the one that was judged.
+
+#### Collectors that are removed
+
+The list is also held against collectors that are already there
+(`CollectorRemoved` event). A monitor whose reconcile gets as far as its
+Deployment has it written anew, with the image it asks for, which was judged.
+A monitor whose reconcile ends before that keeps the Deployment it has, of
+whatever it asked for at some earlier time: because the image it asks for
+now is refused, or because it is held up for any other reason (a missing
+Secret, `InvalidName`, `InvalidMetric`, no sink, a monitor that is being
+deleted and held by a finalizer). That Deployment is removed when it names
+an image that is not allowed, in a container or an init container; one that
+names only allowed images stays, as the collector of a held-up monitor
+always did. The ConfigMap and the Service of the monitor stay.
+
+Two limits:
+
+- What is judged is the Deployment. A pod of an earlier rollout that still
+  runs because the rollout to an allowed image is stuck (`ImagePullBackOff`,
+  for example) runs on until that rollout completes or the pod is deleted.
+- The Deployment is judged as the API server stores it. Where an admission
+  policy rewrites the images of Deployments, to a mirror for example, the
+  rewritten repository is what a held-up monitor's Deployment names: put it
+  on the list. A Deployment the operator has just written is not judged a
+  second time by what came out of admission.
+
+Before turning the list on, see what would be removed and what refused:
+
+```bash
+# images the Deployments name: one that is not allowed is removed where its
+# monitor is not reconciled to the end
+kubectl get deployments -A -l app.kubernetes.io/managed-by=pgpilot-operator \
+  -o jsonpath='{range .items[*]}{range .spec.template.spec.containers[*]}{.image}{"\n"}{end}{end}' | sort | uniq -c
+# images the monitors ask for: one that is not allowed is refused
+# (an empty repository is the operator's default, which is always allowed)
+kubectl get pgpilotmonitors -A \
+  -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{.spec.image.repository}:{.spec.image.tag}{"\n"}{end}'
+```
 
 ### NoCredentials
 
@@ -571,7 +644,14 @@ condition goes away.
 
 When the Prometheus sink of a monitor is turned off, the operator deletes the
 Service and the ServiceMonitor it had generated and records a
-`ScrapeTargetRemoved` event for each on the monitor.
+`ScrapeTargetRemoved` event for each on the monitor. `spec.serviceMonitor.enabled:
+false` does the same for the ServiceMonitor alone.
+
+A ServiceMonitor that exists and is not scraped is usually one the Prometheus
+does not select: the `kube-prometheus-stack` chart selects ServiceMonitors
+labelled `release: <name of its Helm release>`. Set
+`spec.serviceMonitor.labels`; see
+[observability.md](observability.md#the-labels-a-prometheus-selects-servicemonitors-by).
 
 ## pgwatch pod CrashLoopBackOff
 
@@ -683,13 +763,17 @@ missing).
 - `Warning/NamespaceTagReplaced` — `spec.database.customTags` has a `namespace`
   key with another value than the monitor's namespace. The tag is the
   operator's; the value is not used. Use another key
+- `Normal/CollectorRemoved` — the Deployment of a monitor that is not
+  reconciled to the end was deleted because it names an image that is not of
+  a repository the operator is allowed to run
 - `Normal/ConfigMapRemoved` — the ConfigMap of an earlier configuration, or the
   one of an earlier release, was deleted once no pod read it any more
 - `Normal/CredentialsSecretRemoved` — the Secret the operator generated from
   inline credentials was deleted, because the monitor now names a Secret of
   its own
 - `Normal/ScrapeTargetRemoved` — the Service or the ServiceMonitor of a
-  monitor was deleted because its Prometheus sink is off
+  monitor was deleted because its Prometheus sink is off, or the
+  ServiceMonitor because `spec.serviceMonitor.enabled` is `false`
 - `Warning/ServiceMonitorAPIMissing` — see
   [ServiceMonitor not created](#servicemonitor-not-created); recorded once
   when the API goes missing

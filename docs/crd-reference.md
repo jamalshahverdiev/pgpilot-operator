@@ -172,6 +172,12 @@ statements the preset reports on; watch it before settling on a limit.
 | `pullPolicy` | enum | no | `IfNotPresent` | `Always`, `IfNotPresent`, `Never`. Set on the pgwatch container as it is; the default also holds for the tag `latest`, which Kubernetes would otherwise pull at every start |
 | `pullSecrets` | []object | no | | Secrets in the monitor's namespace with credentials for the image's registry, each as `- name: <secret>` (type `kubernetes.io/dockerconfigjson`). At most 8, each once. The kubelet reads them; the operator does not, and does not check that they exist: a missing one shows as `ImagePullBackOff` when the image cannot be pulled without it |
 
+An operator started with a list of allowed repositories
+(`collector.allowedImageRepositories` in the chart) runs only images of
+those and of its default repository. A monitor that names another reports
+`ImageNotAllowed` and nothing is rolled out for it; a collector that names
+such an image is removed. See [troubleshooting](troubleshooting.md#imagenotallowed).
+
 The defaults of `repository` and `tag` are applied by the operator when it
 builds the collector pod; they are not written into the object. A monitor that
 leaves them unset therefore moves to the newer pgwatch release when the
@@ -182,6 +188,20 @@ is only needed to hold a monitor back. A monitor that only names a preset then
 runs on the metric definitions of that release; one that combines a preset
 with metrics of its own is handed the definitions of the operator's default
 release whatever its tag (see [architecture.md](architecture.md#metricsyaml)).
+
+### spec.serviceMonitor
+
+How the ServiceMonitor of the monitor is generated. It has one only where the
+cluster serves the ServiceMonitor API of the prometheus-operator and the
+monitor's Prometheus sink is on; see
+[observability.md](observability.md#servicemonitor-prometheus-operator).
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `enabled` | bool | no | `true` | Whether a ServiceMonitor is generated. `false` removes the one the monitor has |
+| `interval` | duration | no | `30s` | How often Prometheus scrapes the collector, as a Go duration (`15s`, `1m`); 1s to 5m. Prometheus returns a series for five minutes after its last sample, so a longer interval would leave gaps in every series |
+| `scrapeTimeout` | duration | no | `10s` | How long Prometheus waits for an answer; 1s to 5m and not longer than `interval`. Unset, it is 10s, or the interval where that is shorter |
+| `labels` | map[string]string | no | | Labels of the ServiceMonitor, on top of those of `spec.serviceMetadata.labels`, which it also carries. Valid label keys and values, not under `pgpilot.io/`; max 32 |
 
 ### spec.scheduling
 

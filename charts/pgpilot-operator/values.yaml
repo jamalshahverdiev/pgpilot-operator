@@ -86,6 +86,25 @@ collector:
   # A change replaces the collector pods whose user it changes.
   runAsUser: ""
 
+  # The repositories a monitor may take the image of its collector from
+  # (spec.image.repository). A PgpilotMonitor names its image, and the
+  # operator runs it: with an empty list, permission to write a monitor is
+  # permission to run any image in its namespace.
+  #   - registry.example.com/mirror/pgwatch   that repository, any tag
+  #   - registry.example.com/mirror/          every repository below it
+  #   - ghcr.io/                              every repository of the registry
+  # Every tag of the operator's default repository, cybertecpostgresql/pgwatch
+  # on Docker Hub, is always allowed; the list cannot exclude it. A name
+  # without a registry is Docker Hub's, and a registry without its slash
+  # (ghcr.io) is refused. A monitor that asks for another image reports
+  # ImageNotAllowed and is not rolled out, and A COLLECTOR THAT NAMES SUCH AN
+  # IMAGE IS REMOVED where its monitor is not reconciled to the end. Setting
+  # the list, and emptying it again, also replaces the collector pods whose
+  # image names no registry (every monitor on the default image): under a
+  # list the image is named with its registry. What to look at first is in
+  # docs/troubleshooting.md, "ImageNotAllowed".
+  allowedImageRepositories: []
+
 credentials:
   # How often the Secret referenced by a PgpilotMonitor is read again. The
   # operator does not watch Secrets; a changed Secret is noticed at the next
