@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+### Helm chart and kustomize
+
+- **The metrics of the operator can be scraped on a Helm install.** The chart
+  turned the endpoint on and gave it nothing else: no Service, no container
+  port, and not the right to check the token of a scraper, so every scrape
+  ended in `Authentication failed`. It now creates the Service
+  `<full name>-metrics`, the ClusterRole the operator needs for the check,
+  and `<full name>-metrics-reader` for the scraper, which you bind to the
+  ServiceAccount of your Prometheus. New values: `metrics.certSecretName` (a
+  certificate for the endpoint), `metrics.serviceMonitor.*` (off by default),
+  `metrics.service.annotations`. See
+  [observability.md](docs/observability.md#the-operators-own-metrics).
+- **Roles for the people who write monitors.** The chart creates
+  `<full name>-edit` and `<full name>-view` (`rbac.helperRoles.create`)
+  and binds them to nobody. `rbac.helperRoles.aggregateToEdit` and
+  `aggregateToView` add them to the built-in `admin`, `edit` and `view`
+  roles; both are off, see [security.md](docs/security.md).
+- **The operator logs JSON at info level.** It used to log in zap's
+  development mode: console lines at debug level, a line for every event it
+  recorded. `log.level` and `log.format` of the chart change it, or
+  `--zap-devel` for the old behaviour (`make run` passes it).
+- **Value combinations that could not work are refused** when the chart is
+  rendered, with what to set instead:
+  - `serviceAccount.create=false` without `serviceAccount.name`: the operator
+    would have run as the `default` ServiceAccount of the namespace, with its
+    ClusterRole bound to that account.
+  - `replicaCount` above 1 with `leaderElection.enabled=false`: every pod
+    would reconcile every monitor.
+  - `healthProbe.bindAddress` is replaced by `healthProbe.port` (default
+    8081), which the probes of the pod follow; with another address the pod
+    never became ready. A stored `:8081` is accepted.
+- **`helm upgrade --reuse-values` from chart 0.1.1 works.** The values of
+  that release know nothing of `credentials`, and the chart failed on them
+  (`nil pointer evaluating interface {}.recheckInterval`). Every value added
+  since behaves as its default where it is missing.
+- New values `extraArgs`, `extraEnv`, `podAnnotations`, `podLabels`.
+- kustomize: the `[CERTMANAGER]` and `[METRICS-WITH-CERTS]` switches of
+  `config/default/kustomization.yaml` pointed at a directory that did not
+  exist. `config/certmanager` is there now, with a self-signed issuer and the
+  certificate of the metrics endpoint.
+
 ### Security and trust model
 
 - New: [`docs/security.md`](docs/security.md) says what permission to write a

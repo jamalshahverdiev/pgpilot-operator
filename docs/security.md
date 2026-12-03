@@ -27,9 +27,24 @@ first two with a ResourceQuota (the `PriorityClass` and
 
 **Grant `create`, `update` and `patch` on `pgpilotmonitors` to those you would
 let create Deployments and read Secrets in that namespace, and to nobody
-else.** Of the helper roles, which only the kustomize manifests install (as
-`pgpilot-operator-<name>`), `pgpilotmonitor-editor-role` and
-`pgpilotmonitor-admin-role` are that powerful.
+else.** The roles that come with the operator, bound to nobody, are that
+powerful where they grant write access:
+
+| Install | Write monitors and libraries | Read them |
+|---------|------------------------------|-----------|
+| Helm (`rbac.helperRoles.create`), where `<full name>` is the name of the release if that contains `pgpilot-operator`, and `<release name>-pgpilot-operator` otherwise | `<full name>-edit` | `<full name>-view` |
+| kustomize, each as `pgpilot-operator-<name>` | `pgpilotmonitor-editor-role`, `pgpilotmonitor-admin-role`, `pgpilotmetriclibrary-editor-role`, `pgpilotmetriclibrary-admin-role` | `pgpilotmonitor-viewer-role`, `pgpilotmetriclibrary-viewer-role` |
+
+The chart can add its two roles to the built-in roles of Kubernetes.
+`rbac.helperRoles.aggregateToEdit` lets everyone who is `admin` or `edit` in
+a namespace write monitors there. Those roles can already create Deployments
+and read Secrets; what they gain is what the operator does for a monitor and
+they may not do themselves, which is, where prometheus-operator is
+installed, a ServiceMonitor with labels of their choosing (see
+[below](#what-a-collector-exposes)). `aggregateToView` lets
+everyone with `view` read monitors, and `view` is the role that cannot read
+Secrets: leave it off where monitors hold a password (see
+[below](#who-can-read-what-a-monitor-holds)). Both are off by default.
 
 ## What the author of a monitor can do
 
@@ -55,8 +70,8 @@ ServiceAccount token.
 ### Who can read what a monitor holds
 
 - **Inline credentials are in the object.** `spec.database.password` is
-  readable by everyone who may `get` the monitor, the helper role
-  `pgpilotmonitor-viewer-role` included, and is stored in etcd as it is. The
+  readable by everyone who may `get` the monitor, the roles for reading
+  monitors included, and is stored in etcd as it is. The
   pod does not show it: it reads the password from a Secret the operator
   generates. Use `credentialsSecret` outside of development.
 - **A password for the gRPC receiver is in the object and in the pod.**
@@ -84,9 +99,8 @@ stop a statement, change the library, or take the library out of
 `fromLibraries`.
 
 Permission to write a library is permission to run SQL in those databases
-and to publish what it returns on their `/metrics`. Of the helper roles,
-`pgpilotmetriclibrary-editor-role` and `pgpilotmetriclibrary-admin-role`
-grant it.
+and to publish what it returns on their `/metrics`. The roles for writing
+monitors [above](#who-has-to-trust-whom) grant it.
 
 ## What a collector exposes
 
@@ -157,9 +171,9 @@ with every call, in the clear on a plaintext connection. See
 
 The operator runs with the ClusterRole of
 [`config/rbac/role.yaml`](../config/rbac/role.yaml), and a Role for leader
-election in its own namespace; the kustomize manifests add a ClusterRole that
-lets it check the tokens of whoever scrapes its own metrics. In every
-namespace it may:
+election in its own namespace. Where its own metrics are served over HTTPS,
+the default, a second ClusterRole lets it ask the API server who is scraping
+them (TokenReviews and SubjectAccessReviews). In every namespace it may:
 
 - read and change PgpilotMonitors, inline credentials included, and read
   PgpilotMetricLibraries;

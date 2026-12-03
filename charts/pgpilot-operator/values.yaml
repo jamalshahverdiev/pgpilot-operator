@@ -1,3 +1,11 @@
+# "<full name>" in the comments below is what the chart calls its objects:
+# the name of the release where that contains "pgpilot-operator", otherwise
+# <release name>-pgpilot-operator, or fullnameOverride where it is set.
+# `kubectl get clusterroles,services -l app.kubernetes.io/instance=<release name> -A`
+# lists them.
+
+# More than one replica needs leaderElection.enabled: one pod works, the
+# others wait to take over.
 replicaCount: 1
 
 image:
@@ -11,11 +19,38 @@ fullnameOverride: ""
 
 serviceAccount:
   create: true
+  # The name of the account; with create: true it defaults to <full name>.
+  # With create: false it is required: the account has to exist, and the
+  # operator's ClusterRole is bound to it.
   name: ""
   annotations: {}
 
 rbac:
   create: true
+  # ClusterRoles for the people who use the operator. The chart binds them to
+  # nobody; bind them yourself, in the namespaces of the monitors, with a
+  # RoleBinding:
+  #   <full name>-edit   write PgpilotMonitors and PgpilotMetricLibraries
+  #   <full name>-view   read them
+  # Whoever can write a PgpilotMonitor can make the operator run a container
+  # with any Secret and any ServiceAccount of that namespace, and whoever can
+  # read one can read the passwords written into it: docs/security.md says
+  # what each role amounts to. Each of the three switches is true or false.
+  helperRoles:
+    create: true
+    # Add the rules of <full name>-edit to the built-in admin and edit
+    # roles of Kubernetes: everyone who is admin or edit in a namespace can
+    # then write monitors there. Those roles can already create Deployments
+    # and read Secrets, which is most of what writing a monitor amounts to.
+    # What they gain: where prometheus-operator is installed, a monitor makes
+    # the operator create a ServiceMonitor with labels its author chooses,
+    # which admin and edit cannot create themselves.
+    aggregateToEdit: false
+    # Add the rules of <full name>-view to the built-in view role. That
+    # role cannot read Secrets, and a monitor can hold a password
+    # (spec.database.password, spec.sinks.grpc.endpoint): leave this off
+    # where monitors with inline credentials exist.
+    aggregateToView: false
 
 # With leader election off the operator is replaced, not rolled, on an
 # upgrade (Deployment strategy Recreate): two operator pods of different
@@ -42,6 +77,26 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 
+# Annotations and labels for the operator pod, next to those of the chart.
+podAnnotations: {}
+podLabels: {}
+
+log:
+  # debug, info or error; empty means info. The operator logs JSON at info
+  # level by default. Lines with the same message are thinned beyond 100 a
+  # second, to every hundredth; a verbosity of 2 or more ("2") writes them
+  # all, and everything controller-runtime has to say with them.
+  level: ""
+  # json or console; empty means json.
+  format: ""
+
+# Further flags for the operator, each a string that starts with a dash, and
+# further environment variables for its container. A flag that a value of
+# this chart sets (--leader-elect, --metrics-secure, --zap-log-level, ...) is
+# refused here: set the value.
+extraArgs: []
+extraEnv: []
+
 securityContext:
   runAsNonRoot: true
   seccompProfile:
@@ -54,12 +109,54 @@ containerSecurityContext:
     drop:
       - ALL
 
+# The metrics of the operator itself (reconciles, errors, queue length), not
+# those of the collectors. Served on port 8443 of the pod, behind the Service
+# <full name>-metrics.
 metrics:
   enabled: true
+  # true: HTTPS, and the endpoint asks the API server who is scraping. A
+  # scraper needs a ServiceAccount token and the ClusterRole
+  # <full name>-metrics-reader, which the chart creates and binds to
+  # nobody:
+  #   kubectl create clusterrolebinding prometheus-pgpilot-metrics \
+  #     --clusterrole=<full name>-metrics-reader \
+  #     --serviceaccount=<namespace>:<ServiceAccount of your Prometheus>
+  # false: plain HTTP, readable by every pod that can reach the port.
   secure: true
+  # The name of a Secret in the namespace of the release with the
+  # certificate the endpoint serves, under the keys tls.crt and tls.key (the
+  # pod does not start without them), for example one that
+  # cert-manager issues for <full name>-metrics.<namespace>.svc. Empty:
+  # the operator generates a self-signed certificate at every start, which a
+  # scraper can only accept unchecked.
+  certSecretName: ""
+  service:
+    annotations: {}
+  # A ServiceMonitor for the endpoint; needs the prometheus-operator CRDs.
+  serviceMonitor:
+    enabled: false
+    # Labels your Prometheus selects ServiceMonitors by, e.g. release: kube-prometheus-stack
+    labels: {}
+    # Empty: the defaults of your Prometheus.
+    interval: ""
+    scrapeTimeout: ""
+    # How the scraper checks the certificate (with metrics.secure). Empty:
+    # it accepts any certificate (insecureSkipVerify), which is all the
+    # self-signed one of the operator allows. With certSecretName, name the
+    # authority and the server instead; what is written here is used as it
+    # is, and nothing is added to it:
+    #   tlsConfig:
+    #     serverName: <full name>-metrics.<namespace>.svc
+    #     ca:
+    #       secret:
+    #         name: <certSecretName>
+    #         key: ca.crt
+    tlsConfig: {}
 
 healthProbe:
-  bindAddress: ":8081"
+  # The port of /healthz and /readyz: the operator listens there and the
+  # probes of the pod ask there.
+  port: 8081
 
 migrations:
   # Operator releases up to v1.0.2 wrote the pgwatch image tag of the time

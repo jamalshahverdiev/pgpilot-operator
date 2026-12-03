@@ -205,7 +205,9 @@ govulncheck: govulncheck-bin ## Report known vulnerabilities reachable from the 
 # CRDs are skipped by kubeconform: the published schemas do not cover
 # CustomResourceDefinition itself. They are checked elsewhere - the API server
 # of the envtest suite installs them, and test/chart proves the chart renders
-# exactly those files.
+# exactly those files. The ServiceMonitor of the operator's own metrics is
+# skipped as well (its schema comes with prometheus-operator); test/chart
+# looks at its fields.
 HELM ?= helm
 HELM_CHART ?= charts/pgpilot-operator
 HELM_KUBE_VERSION ?= 1.31.0
@@ -216,6 +218,14 @@ HELM_VALIDATE_SETS ?= - \
 	metrics.enabled=false \
 	metrics.secure=false \
 	serviceAccount.create=false,serviceAccount.name=existing \
+	rbac.helperRoles.create=false \
+	rbac.helperRoles.aggregateToEdit=true,rbac.helperRoles.aggregateToView=true \
+	metrics.certSecretName=metrics-cert \
+	metrics.serviceMonitor.enabled=true \
+	metrics.secure=false,metrics.serviceMonitor.enabled=true \
+	replicaCount=2 \
+	healthProbe.port=9440 \
+	log.level=debug,log.format=console \
 	credentials.recheckInterval=1m \
 	migrations.storedImageTag=false
 
@@ -228,7 +238,7 @@ helm-validate: kubeconform ## Render the Helm chart with its toggles and validat
 		rendered="$$("$(HELM)" template pgpilot-operator "$(HELM_CHART)" \
 			--namespace pgpilot-system --kube-version $(HELM_KUBE_VERSION) $$args)" || exit 1; \
 		printf '%s\n' "$$rendered" | "$(KUBECONFORM)" -strict -summary \
-			-kubernetes-version $(HELM_KUBE_VERSION) -skip CustomResourceDefinition - || exit 1; \
+			-kubernetes-version $(HELM_KUBE_VERSION) -skip CustomResourceDefinition,ServiceMonitor - || exit 1; \
 	done
 
 ##@ Build
@@ -238,8 +248,8 @@ build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go
 
 .PHONY: run
-run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+run: manifests generate fmt vet ## Run a controller from your host, with logs for a terminal.
+	go run ./cmd/main.go --zap-devel
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.

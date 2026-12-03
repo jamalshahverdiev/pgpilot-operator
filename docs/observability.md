@@ -245,6 +245,49 @@ automatically. **That helper is dev-only — kube-prometheus-stack is not
 a pgpilot-operator dependency**, it's just a convenient way to run through
 the full operator → Prometheus → Grafana path during development.
 
+## The operator's own metrics
+
+The operator serves the metrics of its controllers (reconciles and their
+errors, queue length, the Go runtime) on port 8443 of its pod. They say
+nothing about your databases; they say whether the operator is working.
+
+With the Helm chart the endpoint is behind the Service
+`<full name>-metrics`, over HTTPS, and it asks the API server who is
+scraping: a scraper presents a ServiceAccount token, and that account needs
+the ClusterRole `<full name>-metrics-reader`, which the chart creates and
+binds to nobody. `<full name>` is the name of the release if that contains
+`pgpilot-operator`, as in the quickstart, and `<release name>-pgpilot-operator`
+otherwise:
+
+```bash
+kubectl create clusterrolebinding prometheus-pgpilot-metrics \
+  --clusterrole=pgpilot-operator-metrics-reader \
+  --serviceaccount=monitoring:prometheus-k8s
+```
+
+| Value | Default | |
+|-------|---------|---|
+| `metrics.enabled` | `true` | Serve the metrics, and create the Service |
+| `metrics.secure` | `true` | HTTPS and the check of the scraper. `false`: plain HTTP for every pod that can reach the port |
+| `metrics.certSecretName` | | A Secret with the keys `tls.crt` and `tls.key` for the endpoint, for example from cert-manager; the pod does not start without them. Empty: a self-signed certificate, new at every start |
+| `metrics.serviceMonitor.enabled` | `false` | A ServiceMonitor for the endpoint (needs prometheus-operator) |
+| `metrics.serviceMonitor.labels` | | The labels your Prometheus selects ServiceMonitors by |
+| `metrics.serviceMonitor.interval`, `scrapeTimeout` | | Empty: the defaults of your Prometheus |
+| `metrics.serviceMonitor.tlsConfig` | | How the scraper checks the certificate. Empty: it accepts any, which is all a self-signed one allows. With `certSecretName`, set `serverName` to `<full name>-metrics.<namespace>.svc` and `ca` to the authority |
+
+The kustomize install has the same pieces under other names: the Service
+`pgpilot-operator-controller-manager-metrics-service`, the ClusterRole
+`pgpilot-operator-metrics-reader`, and in `config/default/kustomization.yaml`
+the switches `[PROMETHEUS]` for a ServiceMonitor and `[CERTMANAGER]` with
+`[METRICS-WITH-CERTS]` for a certificate from cert-manager.
+
+The operator logs JSON at info level. `log.level` (`debug`, `info`, `error`)
+and `log.format` (`json`, `console`) of the chart change that; with kustomize
+or `make run`, the flags `--zap-log-level`, `--zap-encoder` and `--zap-devel`.
+Lines with the same message are thinned beyond 100 a second, to every
+hundredth: on a large install a burst of `Reconciler error` does not show
+every monitor. `log.level: "2"`, or `--zap-devel`, writes every line.
+
 ## Choosing a preset
 
 A preset is a named list of pgwatch metrics with their collection intervals.

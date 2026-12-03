@@ -20,8 +20,13 @@ resources:
 - ../manager
 # [WEBHOOK] To enable webhook, uncomment all the sections with [WEBHOOK] prefix including the one in
 # crd/kustomization.yaml
+# This project has no webhooks and no config/webhook: the sections are here for
+# `kubebuilder create webhook`, which creates the directory and uncomments them.
 #- ../webhook
-# [CERTMANAGER] To enable cert-manager, uncomment all sections with 'CERTMANAGER'. 'WEBHOOK' components are required.
+# [CERTMANAGER] To serve the metrics with a certificate from cert-manager (which has to be installed),
+# uncomment the next line, the [METRICS-WITH-CERTS] patch below, and of the replacements at the end of
+# this file `replacements:` with its first two blocks, the ones that have
+# controller-manager-metrics-service as their source.
 #- ../certmanager
 # [PROMETHEUS] To enable prometheus monitor, uncomment all sections with 'PROMETHEUS'.
 #- ../prometheus
@@ -42,8 +47,10 @@ patches:
     kind: Deployment
 
 # Uncomment the patches line if you enable Metrics and CertManager
-# [METRICS-WITH-CERTS] To enable metrics protected with certManager, uncomment the following line.
-# This patch will protect the metrics with certManager self-signed certs.
+# [METRICS-WITH-CERTS] To enable metrics protected with certManager, uncomment the following three lines.
+# This patch will protect the metrics with certManager self-signed certs. It mounts the Secret
+# metrics-server-cert, which the Certificate of ../certmanager creates: without [CERTMANAGER] the
+# operator pod waits for that Secret and does not start.
 #- path: cert_metrics_manager_patch.yaml
 #  target:
 #    kind: Deployment
@@ -54,8 +61,9 @@ patches:
 #  target:
 #    kind: Deployment
 
-# [CERTMANAGER] To enable cert-manager, uncomment all sections with 'CERTMANAGER' prefix.
-# Uncomment the following replacements to add the cert-manager CA injection annotations
+# [CERTMANAGER] The replacements of cert-manager, see the [CERTMANAGER] comment at the top of this file.
+# For the certificate of the metrics: `replacements:` and its first two blocks. The blocks after them
+# add the cert-manager CA injection annotations of webhooks, which this project does not have.
 #replacements:
 # - source: # Uncomment the following block to enable certificates for metrics
 #     kind: Service

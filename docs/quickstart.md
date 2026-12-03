@@ -29,6 +29,21 @@ kubectl get pods -n pgpilot-system
 kubectl create namespace demo
 ```
 
+A cluster administrator can go on as they are. For anyone else, bind one of
+the roles the chart creates in the namespace of their monitors:
+
+```bash
+kubectl create rolebinding pgpilot-edit -n demo \
+  --clusterrole=pgpilot-operator-edit --user=jane@example.com
+```
+
+`pgpilot-operator-edit` (for a release of another name:
+`<release name>-pgpilot-operator-edit`) lets its
+holder write monitors and metric libraries, which is as much as creating
+Deployments and reading Secrets in that namespace; `pgpilot-operator-view`
+lets its holder read them. [security.md](security.md) says what each amounts
+to, and how to add them to the built-in `admin`, `edit` and `view` roles.
+
 ## 3. Create a credentials Secret
 
 ```bash
