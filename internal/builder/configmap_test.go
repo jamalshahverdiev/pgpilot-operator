@@ -1,7 +1,10 @@
 package builder
 
 import (
+	"errors"
 	"maps"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -439,5 +442,143 @@ func TestIsConfigMapName(t *testing.T) {
 	// The legacy name of the one is not a name of the other's.
 	if IsConfigMapName("db-config", "pgpilot-db-config") {
 		t.Error("the ConfigMap of earlier releases of monitor db passes for one of monitor db-config")
+	}
+}
+
+// rawSource parses sources.yaml without the builder's own type, so that the
+// names of the keys are read as written: a key the builder misspells is one
+// pgwatch does not read.
+func rawSource(t *testing.T, monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) map[string]any {
+	t.Helper()
+	cm, _, err := BuildConfigMap(monitor, merged)
+	if err != nil {
+		t.Fatalf("BuildConfigMap: %v", err)
+	}
+	var sources []map[string]any
+	if err := yaml.Unmarshal([]byte(cm.Data["sources.yaml"]), &sources); err != nil {
+		t.Fatalf("sources.yaml is not a list of sources: %v\n%s", err, cm.Data["sources.yaml"])
+	}
+	if len(sources) != 1 {
+		t.Fatalf("sources.yaml has %d sources, want the one of the monitor:\n%s", len(sources), cm.Data["sources.yaml"])
+	}
+	return sources[0]
+}
+
+// The keys of a source are those of pgwatch's sources.Source (yaml tags in
+// internal/sources/types.go of pgwatch 6.2.0): name, conn_str, kind,
+// preset_metrics, custom_metrics, is_enabled, custom_tags. pgwatch ignores a
+// key it does not know, so a wrong one fails without a word: no tags on the
+// series, or no metrics at all.
+func TestBuildConfigMap_SourceIsWrittenWithTheKeysPgwatchReads(t *testing.T) {
+	monitor := newTestMonitor()
+
+	t.Run("a preset", func(t *testing.T) {
+		got := rawSource(t, monitor, MergedMetrics{Preset: "basic"})
+		want := map[string]any{
+			"name":           testMonitorName,
+			"conn_str":       "postgresql://pg.example.com:5432/mydb?sslmode=require",
+			"kind":           "postgres",
+			"preset_metrics": "basic",
+			"is_enabled":     true,
+			"custom_tags":    map[string]any{"env": "test", "namespace": testMonitorNS},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("source:\n got %v\nwant %v", got, want)
+		}
+	})
+
+	t.Run("metrics of its own", func(t *testing.T) {
+		got := rawSource(t, monitor, MergedMetrics{Intervals: map[string]int{"orders": 30, "lag": 5}})
+		want := map[string]any{"orders": float64(30), "lag": float64(5)}
+		if !reflect.DeepEqual(got["custom_metrics"], want) {
+			t.Errorf("custom_metrics %v, want %v", got["custom_metrics"], want)
+		}
+		if _, has := got["preset_metrics"]; has {
+			t.Errorf("a source without a preset names one: %v", got["preset_metrics"])
+		}
+		if got["is_enabled"] != true {
+			t.Errorf("is_enabled is %v: pgwatch skips a source that is not enabled", got["is_enabled"])
+		}
+	})
+
+	// pgwatch replaces custom_metrics by the metrics of preset_metrics when
+	// both are there: together they are written as custom_metrics alone.
+	t.Run("a preset and metrics of its own", func(t *testing.T) {
+		got := rawSource(t, monitor, MergedMetrics{Preset: "basic", Intervals: map[string]int{"orders": 30}})
+		if _, has := got["preset_metrics"]; has {
+			t.Errorf("preset_metrics %v is written next to custom_metrics, which pgwatch would then drop",
+				got["preset_metrics"])
+		}
+		metrics, _ := got["custom_metrics"].(map[string]any)
+		if metrics["orders"] != float64(30) {
+			t.Errorf("the monitor's own metric is missing or at another interval: %v", metrics)
+		}
+		if len(metrics) < 3 {
+			t.Errorf("the metrics of the preset are not among %v", metrics)
+		}
+	})
+
+	// The only keys there can be.
+	known := []string{"name", "conn_str", "kind", "preset_metrics", "custom_metrics", "is_enabled", "custom_tags"}
+	for _, merged := range []MergedMetrics{
+		{}, {Preset: "basic"}, {Intervals: map[string]int{"m": 1}}, {Preset: "basic", Intervals: map[string]int{"m": 1}},
+	} {
+		for key := range rawSource(t, monitor, merged) {
+			if !slices.Contains(known, key) {
+				t.Errorf("sources.yaml has the key %q, which is none of pgwatch's", key)
+			}
+		}
+	}
+}
+
+// A preset the registry does not have is refused wherever it is looked up,
+// not only by the check in front of it.
+func TestExpandPresetIntoIntervals_RefusesAnUnknownPreset(t *testing.T) {
+	got, err := expandPresetIntoIntervals(MergedMetrics{Preset: "no-such-preset", Intervals: map[string]int{"m": 1}})
+	if !errors.Is(err, ErrInvalidPreset) {
+		t.Errorf("error %v, want ErrInvalidPreset", err)
+	}
+	if got != nil {
+		t.Errorf("returned the intervals %v for a preset that does not exist", got)
+	}
+}
+
+// The hash names the ConfigMap and rolls the pod: the same content always
+// gives the same one, and other content another.
+func TestContentHash(t *testing.T) {
+	base := map[string]string{"sources.yaml": "a", "metrics.yaml": "b"}
+	// printf 'metrics.yaml\0b\0sources.yaml\0a\0' | sha256sum. The hash is in
+	// the name of the ConfigMap and in the pod template: a hash function
+	// that gives another value for the same content renames the ConfigMap of
+	// every monitor and replaces every collector when the operator is
+	// upgraded. Change this value only for that.
+	const want = "cc2969497d8cef763ebf4f353d5b22cfabd7a7f524402357aa788dbbae5364e4"
+	if got := contentHash(base); got != want {
+		t.Fatalf("the hash of the same content changed: %q, was %q", got, want)
+	}
+	// Go iterates a map in another order every time.
+	for range 50 {
+		if got := contentHash(map[string]string{"metrics.yaml": "b", "sources.yaml": "a"}); got != want {
+			t.Fatalf("the hash depends on the order of the files: %q, then %q", want, got)
+		}
+	}
+	for name, other := range map[string]map[string]string{
+		"a changed file":              {"sources.yaml": "a", "metrics.yaml": "c"},
+		"a file renamed":              {"sources.yaml": "a", "metric.yaml": "b"},
+		"a file removed":              {"sources.yaml": "a"},
+		"a file added":                {"sources.yaml": "a", "metrics.yaml": "b", "x": ""},
+		"content moved to the name":   {"sources.yamla": "", "metrics.yaml": "b"},
+		"content moved between files": {"sources.yaml": "ametrics.yaml", "b": ""},
+	} {
+		if got := contentHash(other); got == want {
+			t.Errorf("%s: the hash is the same, %q", name, got)
+		}
+	}
+	// Where one file ends and the next begins is part of it.
+	if contentHash(map[string]string{"a": "bc"}) == contentHash(map[string]string{"ab": "c"}) {
+		t.Error("{a: bc} and {ab: c} have the same hash")
+	}
+	if contentHash(map[string]string{"a": "b", "c": "d"}) == contentHash(map[string]string{"a": "bc\x00d"}) {
+		t.Error("two files, and one file that holds the second after its content, have the same hash")
 	}
 }

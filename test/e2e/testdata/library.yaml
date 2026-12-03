@@ -1,0 +1,16 @@
+# Used by the e2e suite (test/e2e/monitor_test.go) and by hack/integration-test.sh.
+# The library of the monitor: a count of the orders.
+apiVersion: pgpilot.io/v1
+kind: PgpilotMetricLibrary
+metadata:
+  name: shop
+  namespace: e2e-monitors
+spec:
+  metrics:
+    - name: e2e_orders
+      interval: 5s
+      sqls:
+        "14": |
+          SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS total FROM orders
+      gauges:
+        - "*"

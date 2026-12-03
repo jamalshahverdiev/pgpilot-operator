@@ -154,6 +154,10 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
 	}
+	@command -v "$(HELM)" >/dev/null 2>&1 || { \
+		echo "helm is not installed: the e2e suite installs the chart with it."; \
+		exit 1; \
+	}
 	@mkdir -p "$$(dirname "$(E2E_KUBECONFIG)")"
 	@clusters="$$($(KIND) get clusters)"; \
 	if printf '%s\n' "$$clusters" | grep -qxF -- "$(KIND_CLUSTER)"; then \
@@ -168,8 +172,8 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
 	@rc=0; \
 	KUBECONFIG="$(E2E_KUBECONFIG)" CERT_MANAGER_INSTALL_SKIP=$(CERT_MANAGER_INSTALL_SKIP) \
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
-		go test -tags=e2e ./test/e2e/ -v -ginkgo.v || rc=$$?; \
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) HELM="$(HELM)" \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.timeout=20m -timeout 25m || rc=$$?; \
 	$(e2e-delete-cluster) || true; \
 	exit $$rc
 

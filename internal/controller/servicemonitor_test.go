@@ -240,6 +240,35 @@ var _ = Describe("With the ServiceMonitor API present", Ordered, func() {
 			[]byte(`{"spec":{"serviceMonitor":{"scrapeTimeout":"20s"}}}`)))
 		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got: %v", err)
 
+		// A label the monitor takes back goes from the ServiceMonitor that is
+		// there, not only from one that is made anew: these labels decide
+		// which Prometheus scrapes the collector.
+		var before monitoringv1.ServiceMonitor
+		Expect(admin.Get(context.TODO(), key, &before)).To(Succeed())
+		patchMonitor(`{"spec":{"serviceMonitor":{"labels":{"release":null}},"serviceMetadata":{"labels":{"team":null}}}}`)
+		Eventually(func(g Gomega) {
+			var sm monitoringv1.ServiceMonitor
+			g.Expect(admin.Get(context.TODO(), key, &sm)).To(Succeed())
+			g.Expect(sm.UID).To(Equal(before.UID), "the ServiceMonitor was replaced, not changed")
+			g.Expect(sm.Labels).NotTo(HaveKey("team"))
+			// Its own label gone, the one of the Service shows through.
+			g.Expect(sm.Labels).To(HaveKeyWithValue("release", "of-the-service"))
+			var svc corev1.Service
+			g.Expect(admin.Get(context.TODO(), key, &svc)).To(Succeed())
+			g.Expect(svc.Labels).NotTo(HaveKey("team"))
+			g.Expect(svc.Labels).To(HaveKeyWithValue("release", "of-the-service"))
+		}, timeout, interval).Should(Succeed())
+		patchMonitor(`{"spec":{"serviceMetadata":{"labels":{"release":null}}}}`)
+		Eventually(func(g Gomega) {
+			var sm monitoringv1.ServiceMonitor
+			g.Expect(admin.Get(context.TODO(), key, &sm)).To(Succeed())
+			g.Expect(sm.UID).To(Equal(before.UID))
+			g.Expect(sm.Labels).NotTo(HaveKey("release"))
+			var svc corev1.Service
+			g.Expect(admin.Get(context.TODO(), key, &svc)).To(Succeed())
+			g.Expect(svc.Labels).NotTo(HaveKey("release"))
+		}, timeout, interval).Should(Succeed())
+
 		patchMonitor(`{"spec":{"serviceMonitor":{"enabled":false}}}`)
 		Eventually(func() bool {
 			return apierrors.IsNotFound(admin.Get(context.TODO(), key, &monitoringv1.ServiceMonitor{}))
