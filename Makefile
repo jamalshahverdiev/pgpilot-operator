@@ -273,6 +273,8 @@ docker-push: ## Push docker image with the manager.
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
 PLATFORMS ?= linux/arm64,linux/amd64
+# Further arguments for the build, e.g. the labels a release gives its image.
+BUILDX_ARGS ?=
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
@@ -282,7 +284,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	# A failed build or push must fail the target; the builder and the
 	# generated Dockerfile are cleaned up either way.
 	@rc=0; \
-	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross . || rc=$$?; \
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(BUILDX_ARGS) --tag ${IMG} -f Dockerfile.cross . || rc=$$?; \
 	$(CONTAINER_TOOL) buildx rm pgpilot-operator-builder || true; \
 	rm -f Dockerfile.cross; \
 	exit $$rc
@@ -306,6 +308,41 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	@mkdir -p dist
 	@$(call render-default,dist/install.yaml)
 	@echo "wrote dist/install.yaml for ${IMG}"
+
+##@ Release
+
+# A release is a tag vX.Y.Z on a commit whose files carry that version, and
+# three things published under it: the image, the chart and the install
+# manifest. hack/release.sh writes and checks the version in the files;
+# .github/workflows/release.yml publishes for a pushed tag. The steps are in
+# docs/releasing.md.
+CHART_DIR ?= charts/pgpilot-operator
+# Image and chart share this OCI repository.
+CHART_REGISTRY ?= oci://registry-1.docker.io/jamalshahverdiev
+DIST ?= dist
+
+.PHONY: release-prepare
+release-prepare: ## Write a version into the tree: make release-prepare VERSION=v1.2.3 CHART_VERSION=0.3.0
+	@hack/release.sh prepare "$(VERSION)" "$(CHART_VERSION)"
+
+.PHONY: release-check
+release-check: ## Fail unless the tree is the release a tag names: make release-check TAG=v1.2.3
+	@hack/release.sh check "$(TAG)"
+
+.PHONY: release-notes
+release-notes: ## Print the changelog section of a release: make release-notes TAG=v1.2.3
+	@hack/release.sh notes "$(TAG)"
+
+.PHONY: helm-package
+helm-package: ## Package the Helm chart into dist/, under the version of its Chart.yaml.
+	@command -v "$(HELM)" >/dev/null 2>&1 || { echo "helm is not installed"; exit 1; }
+	@mkdir -p "$(DIST)"
+	"$(HELM)" package "$(CHART_DIR)" --destination "$(DIST)"
+
+.PHONY: helm-push
+helm-push: helm-package ## Push the packaged chart to CHART_REGISTRY (log in with `helm registry login` first).
+	@version="$$(hack/release.sh chart-version)" || exit 1; \
+	"$(HELM)" push "$(DIST)/pgpilot-operator-$$version.tgz" "$(CHART_REGISTRY)"
 
 ##@ Deployment
 

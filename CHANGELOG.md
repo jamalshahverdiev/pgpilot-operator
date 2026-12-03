@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Releases
+
+- A release is made by a workflow again. Pushing a tag `vX.Y.Z` runs
+  `.github/workflows/release.yml`: it checks that the tag is on `main` and
+  that the files of the tree carry its version, runs the tests, and then
+  publishes the image for `linux/amd64` and `linux/arm64`, the Helm chart,
+  and a GitHub release with `install.yaml`. `make release-prepare` writes a
+  version into the tree and refuses one that is not later than the last;
+  `make release-check` compares the tree with a tag;
+  [docs/releasing.md](docs/releasing.md) has the steps.
+- New `make helm-package` and `make helm-push`; `make docker-buildx` takes
+  further arguments in `BUILDX_ARGS`.
+- [docs/upgrading.md](docs/upgrading.md) puts the upgrade notes of this
+  changelog into the order to follow when coming from v1.0.x, with the
+  `helm upgrade` command for each way the chart of v1.0.1 was installed and
+  what a rollback does. Its commands were run against that release.
+
 ### Documentation, examples and the developer rig
 
 - The scrape configuration of the observability guide turned every target
@@ -88,7 +105,9 @@
     would reconcile every monitor.
   - `healthProbe.bindAddress` is replaced by `healthProbe.port` (default
     8081), which the probes of the pod follow; with another address the pod
-    never became ready. A stored `:8081` is accepted.
+    never became ready. A stored `:8081` is accepted, and so is the address
+    of the port that is set; any other has to be emptied
+    (`--set healthProbe.bindAddress=""`).
 - **`helm upgrade --reuse-values` from chart 0.1.1 works.** The values of
   that release know nothing of `credentials`, and the chart failed on them
   (`nil pointer evaluating interface {}.recheckInterval`). Every value added
@@ -194,7 +213,8 @@ Upgrade notes:
   addition: the pod template names the ServiceAccount `default`, which is
   the account it ran as anyway. **An account that was set on a collector's
   Deployment by hand, or by a policy, is replaced by `default`**: put it into
-  `spec.serviceAccountName` of the monitor before upgrading.
+  `spec.serviceAccountName` of the monitor as soon as the CRDs are upgraded.
+  The CRDs of earlier releases do not have the field and drop it.
 - On OpenShift the collectors of a namespace where `nonroot-v2` was granted
   to make them start now run as a user of the namespace's range, because
   `restricted-v2` validates them again and is tried first. Set
@@ -1061,7 +1081,9 @@ Security and installation fixes. Upgrading is recommended for every install.
 
   `helm upgrade` reuses the values of the previous release, so
   `installCRDs=true` has to be passed explicitly if it was `false` before;
-  otherwise the stale CRDs stay in place without any error.
+  otherwise the stale CRDs stay in place without any error. A command that
+  sets a value and has no flag for the stored ones drops them all:
+  [docs/upgrading.md](docs/upgrading.md) has the whole commands.
 - Objects that already store an unparseable `interval` (`"60"`, `"1d"`) must
   have it corrected with `kubectl edit` or `kubectl patch`. Until then the API
   server rejects every other write to the object, including the removal of its

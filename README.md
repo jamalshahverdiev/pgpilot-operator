@@ -93,6 +93,8 @@ kubectl get pods -n my-team -l pgpilot.io/monitor=my-db
 - [Observability](docs/observability.md) — Prometheus, vmagent, ServiceMonitor, Grafana dashboard
 - [Security and trust model](docs/security.md) — what permission to write a monitor amounts to, what a collector exposes
 - [Troubleshooting](docs/troubleshooting.md)
+- [Upgrading from v1.0.x](docs/upgrading.md) — what to check before, and what the new operator does when it starts
+- [Releasing](docs/releasing.md) — for maintainers
 
 ## Example Grafana dashboard
 

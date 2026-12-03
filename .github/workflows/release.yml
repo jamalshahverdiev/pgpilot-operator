@@ -1,0 +1,147 @@
+name: Release
+
+# Publishes a release for a pushed tag vX.Y.Z: the operator image for amd64
+# and arm64, the Helm chart, and a GitHub release with the install manifest.
+# The tag has to be on a commit of main whose files carry its version
+# (`make release-prepare`); docs/releasing.md has the steps.
+#
+# It needs two secrets of the repository: DOCKERHUB_USERNAME and
+# DOCKERHUB_TOKEN, an access token that may write to the repository the image
+# and the chart share.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+# One run for a tag, and never cut off: a release that stops between the
+# image and the chart is half published.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE_REPOSITORY: jamalshahverdiev/pgpilot-operator
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  verify:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The history, to see that the tag is on main.
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.1
+
+      - name: Check that the tag is on main
+        run: |
+          git fetch --quiet origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tag $TAG is on a commit that is not part of main"
+            exit 1
+          fi
+
+      - name: Check that the tree is the release the tag names
+        run: make release-check TAG="$TAG"
+
+      - name: Run tests
+        run: make test
+
+      # `make test` regenerates CRDs, RBAC, deepcopy code and the chart's CRD
+      # copy. A release is built from what is committed.
+      - name: Check generated files are up to date
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            echo "::error::generated files are out of date in the tagged commit"
+            exit 1
+          fi
+
+  publish:
+    name: Publish
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      # To create the GitHub release; nothing else is written here.
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.1
+
+      # What is published is built first, before anything is pushed: a
+      # failure here leaves nothing behind in a registry.
+      - name: Build the install manifest, the chart package and the notes
+        run: |
+          make build-installer IMG="$IMAGE_REPOSITORY:$TAG"
+          make helm-package
+          make --no-print-directory release-notes TAG="$TAG" > dist/release-notes.md
+
+      - name: Log in to the registry
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "::error::the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not set"
+            exit 1
+          fi
+          printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          printf '%s' "$DOCKERHUB_TOKEN" |
+            helm registry login registry-1.docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      # The image first: the chart and the manifest name it.
+      - name: Build and push the image for amd64 and arm64
+        run: |
+          make docker-buildx IMG="$IMAGE_REPOSITORY:$TAG" BUILDX_ARGS="\
+            --label org.opencontainers.image.version=$TAG \
+            --label org.opencontainers.image.revision=$GITHUB_SHA \
+            --label org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+
+      - name: Push the Helm chart
+        run: make helm-push
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag with a suffix (v1.2.3-rc.1) is a pre-release, and is not
+          # shown as the latest release.
+          flags=()
+          case "$TAG" in *-*) flags=(--prerelease --latest=false) ;; esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # The run was started again, or an earlier one stopped half way:
+            # the files are replaced, and the release is published with the
+            # notes of the changelog, also where it was left as a draft.
+            gh release upload "$TAG" dist/install.yaml dist/*.tgz --clobber
+            gh release edit "$TAG" --draft=false --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"
+          else
+            gh release create "$TAG" dist/install.yaml dist/*.tgz \
+              --verify-tag --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"
+          fi
+
+      - name: Log out of the registry
+        if: always()
+        run: |
+          docker logout || true
+          helm registry logout registry-1.docker.io || true
