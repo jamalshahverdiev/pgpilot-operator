@@ -387,6 +387,29 @@ var _ = Describe("The collector pod", func() {
 		}, timeout, interval).Should(Succeed())
 	})
 
+	// spec.resources is handed on as it is, its third field included. A
+	// claim is one of the pod's, and the collector pod has none: the API
+	// server refuses it, or, where resource claims are not turned on (as on
+	// Kubernetes 1.28 and 1.30), drops it without a word.
+	It("cannot be given resource claims", func() {
+		monitor := withSpec(minimalMonitor(ns, "claims"), []any{map[string]any{"name": "gpu"}}, "resources", "claims")
+		createForSpec(monitor)
+		key := client.ObjectKeyFromObject(monitor)
+		Eventually(func(g Gomega) {
+			var m pgpilotv1.PgpilotMonitor
+			g.Expect(k8sClient.Get(context.TODO(), key, &m)).To(Succeed())
+			g.Expect(m.Status.ObservedGeneration).To(Equal(m.Generation))
+			cond := meta.FindStatusCondition(m.Status.Conditions, "Ready")
+			g.Expect(cond).NotTo(BeNil())
+			if cond.Reason == "ApplyRejected" {
+				g.Expect(cond.Message).To(ContainSubstring("claims"))
+				return
+			}
+			g.Expect(collectorOf(key)(g).Spec.Template.Spec.Containers[0].Resources.Claims).To(BeEmpty(),
+				"the collector was given a claim its pod does not have")
+		}, timeout, interval).Should(Succeed())
+	})
+
 	It("gets the port and the probes of the Prometheus sink, and loses them with it", func() {
 		monitor := minimalMonitor(ns, "sinks")
 		createForSpec(monitor)

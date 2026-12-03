@@ -68,6 +68,12 @@ scrape_configs:
         target_label: monitor
 ```
 
+The `/metrics` endpoint has no authentication, and with the larger presets
+it carries statement texts and client addresses. Limit who can reach it with
+a NetworkPolicy; see [security.md](security.md#what-a-collector-exposes).
+Whoever writes a monitor or a metric library also decides which series and
+labels reach your Prometheus.
+
 ## ServiceMonitor (prometheus-operator)
 
 If prometheus-operator is installed, pgpilot-operator auto-detects it and creates a `ServiceMonitor` for each `PgpilotMonitor` whose Prometheus sink is enabled (the default).

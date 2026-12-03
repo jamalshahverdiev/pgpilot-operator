@@ -8,6 +8,9 @@
 
 One PgpilotMonitor creates one pgwatch pod that monitors a single PostgreSQL database.
 
+A monitor decides what runs in its namespace and which Secrets that reads:
+[security.md](security.md) says what permission to write one amounts to.
+
 Keep `metadata.name` to at most 55 characters and without dots: the generated
 Deployment and Service are named `pgpilot-<name>`, and a Service
 name has to be a DNS label of at most 63 characters. A longer or dotted name
@@ -113,7 +116,7 @@ gives a Prometheus endpoint on port 9187. To use the gRPC sink alone, set
 | `prometheus.enabled` | bool | no | `true` | Enable Prometheus /metrics endpoint. With `false` the monitor has no Service and no ServiceMonitor, and its pod has no port and no probes: nothing listens in it. Such a pod counts as available once it has run for a minute, which is longer than pgwatch waits for a receiver that does not answer |
 | `prometheus.port` | int32 | no | `9187` | Port for /metrics (1-65535) |
 | `grpc.enabled` | bool | no | `false` | Enable gRPC sink |
-| `grpc.endpoint` | string | when enabled | | gRPC receiver host:port, no whitespace, max 512 chars |
+| `grpc.endpoint` | string | when enabled | | gRPC receiver host:port, no whitespace, max 512 chars. pgwatch takes credentials for the receiver from the address (`user:password@host:port`); written there they are readable in the monitor and in the arguments of the pod, see [security.md](security.md#who-can-read-what-a-monitor-holds) |
 | `grpc.tls.caSecretRef` | string | no | | Name of a Secret in the monitor's namespace with, under the key `ca.crt`, the certificate authority the receiver's certificate has to be signed by. Naming it is what turns TLS on: the collector then refuses a receiver that authority did not sign for, or whose certificate is not for the host in `endpoint`. Without it the connection is plaintext, and a receiver that only speaks TLS makes the collector exit at once. The Secret is checked and followed like those of `spec.database.tls`. The API server takes any value here, because the field was stored before it had a meaning; one that is not the name of a Secret is reported as `SecretNotFound`. An `sslrootca` parameter in `endpoint`, the way to name an authority before this field worked, gives way to the Secret |
 
 #### Presets
@@ -162,6 +165,12 @@ spec:
 
 How much memory a collector needs grows with the number of tables, indexes and
 statements the preset reports on; watch it before settling on a limit.
+
+`claims`, the third field of `ResourceRequirements`, cannot be used: it refers
+to resource claims of the pod, and the collector pod has none. A monitor that
+sets it reports `ApplyRejected`; on a cluster where resource claims are not
+turned on, as on Kubernetes 1.28 and 1.30, the API server drops the field
+without a word instead.
 
 ### spec.image
 

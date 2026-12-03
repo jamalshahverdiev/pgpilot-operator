@@ -4,6 +4,12 @@
 # Grants permissions to create, update, and delete resources within the pgpilot.io.
 # This role is intended for users who need to manage these resources
 # but should not control RBAC or manage permissions for others.
+#
+# Write access to PgpilotMonitors is as much as permission to create
+# Deployments and to read Secrets in the namespace: the operator runs the
+# image a monitor names, as the ServiceAccount it names, with credentials from
+# any Secret it names. See docs/security.md before granting this role to
+# someone who has neither.
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

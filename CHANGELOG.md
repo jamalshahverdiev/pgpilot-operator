@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Security and trust model
+
+- New: [`docs/security.md`](docs/security.md) says what permission to write a
+  `PgpilotMonitor` amounts to (as much as creating Deployments and reading
+  Secrets in its namespace), what a collector's `/metrics` gives away and to
+  whom, and what the operator itself may do. The README no longer calls the
+  operator "multi-tenant safe": it keeps namespaces apart, and nothing
+  between the people who share one.
+- The helper roles for monitors and metric libraries carry a note of what
+  they hand out.
+- The example NetworkPolicy let every pod of the cluster scrape the
+  collectors, and let a collector reach any server on the PostgreSQL and DNS
+  ports: its rules named ports and no peers. It now allows the scrape from
+  the namespace of the monitoring stack only, and egress to the databases
+  and the cluster's DNS you name. If you applied the earlier example, give
+  its rules a `from` and a `to`.
+
 ### Which images run, and how they are scraped
 
 - **A list of allowed image repositories.** A monitor names the image of its
