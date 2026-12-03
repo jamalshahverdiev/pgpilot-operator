@@ -17,6 +17,10 @@ limitations under the License.
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	fakediscovery "k8s.io/client-go/discovery/fake"
 	clienttesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
 func clusterServing(groupVersions ...string) *fakediscovery.FakeDiscovery {
@@ -116,5 +121,70 @@ func TestControllerOptionsFor(t *testing.T) {
 	if _, err := controllerOptionsFor(commandLine{collectorRunAsUser: "0"}, false, kubernetes); err == nil ||
 		!strings.Contains(err.Error(), "which user the collectors run as") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// logged returns what the operator writes for one info line, one debug line
+// and one error, started with the given --zap flags.
+func logged(t *testing.T, flags ...string) string {
+	t.Helper()
+	opts := logOptions()
+	fs := flag.NewFlagSet("manager", flag.ContinueOnError)
+	opts.BindFlags(fs)
+	if err := fs.Parse(flags); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	logger := zap.New(zap.UseFlagOptions(&opts), zap.WriteTo(&out))
+	logger.Info("reconciled", "monitor", "team-a/orders")
+	logger.V(1).Info("looked at the pods")
+	logger.Error(errors.New("refused"), "apply failed")
+	return out.String()
+}
+
+// In a cluster the operator logs for a log pipeline: one JSON object a line,
+// nothing below info level, and no stack trace for an ordinary line.
+func TestLogOptions_ProductionByDefault(t *testing.T) {
+	lines := strings.Split(strings.TrimSpace(logged(t)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("logged %d lines, want the info line and the error:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	for _, line := range lines {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("a log line is not JSON: %v\n%s", err, line)
+		}
+		msg, _ := entry["msg"].(string)
+		level, _ := entry["level"].(string)
+		if msg == "" || level == "" || entry["ts"] == nil {
+			t.Errorf("a log line lacks its message, level or time: %s", line)
+		}
+	}
+	if !strings.Contains(lines[0], `"level":"info"`) || !strings.Contains(lines[0], `"monitor":"team-a/orders"`) ||
+		strings.Contains(lines[0], "stacktrace") {
+		t.Errorf("the info line is %s", lines[0])
+	}
+	if !strings.Contains(lines[1], `"level":"error"`) || !strings.Contains(lines[1], `"error":"refused"`) {
+		t.Errorf("the error line is %s", lines[1])
+	}
+}
+
+// `make run` and the chart's log values go through the --zap flags.
+func TestLogOptions_FlagsChangeThem(t *testing.T) {
+	devel := logged(t, "--zap-devel")
+	if !strings.Contains(devel, "looked at the pods") || strings.HasPrefix(strings.TrimSpace(devel), "{") {
+		t.Errorf("--zap-devel: want the debug line, written for a terminal:\n%s", devel)
+	}
+	if debug := logged(t, "--zap-log-level=debug"); !strings.Contains(debug, "looked at the pods") ||
+		!strings.HasPrefix(debug, "{") {
+		t.Errorf("--zap-log-level=debug: want the debug line, in JSON:\n%s", debug)
+	}
+	if console := logged(t, "--zap-encoder=console"); strings.HasPrefix(console, "{") ||
+		strings.Contains(console, "looked at the pods") {
+		t.Errorf("--zap-encoder=console: want the info level, not in JSON:\n%s", console)
+	}
+	if quiet := logged(t, "--zap-log-level=error"); strings.Contains(quiet, "reconciled") ||
+		!strings.Contains(quiet, "apply failed") {
+		t.Errorf("--zap-log-level=error: want the error only:\n%s", quiet)
 	}
 }

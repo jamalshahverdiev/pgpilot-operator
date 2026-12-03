@@ -546,6 +546,14 @@ func TestMain_BuildsTheManagerThroughTheControllerPackage(t *testing.T) {
 			t.Errorf("cmd/main.go no longer contains %q", call)
 		}
 	}
+	// The log settings are those of logOptions(), which has tests of its
+	// own, and what the flags make of them.
+	if !strings.Contains(main, "opts := logOptions()\n\topts.BindFlags(flag.CommandLine)") {
+		t.Error("cmd/main.go no longer takes its log settings from logOptions()")
+	}
+	if strings.Contains(main, "Development:") {
+		t.Error("cmd/main.go turns on zap's development mode itself")
+	}
 	// Settings applied here would bypass what the suite tests.
 	for _, forbidden := range []string{"Reconciler{", "cache.Options{", "client.Options{"} {
 		if strings.Contains(main, forbidden) {

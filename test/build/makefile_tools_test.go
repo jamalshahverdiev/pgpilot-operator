@@ -24,7 +24,10 @@ import (
 	"testing"
 )
 
-const kubeconformArgs = "-strict -summary -kubernetes-version 1.31.0 -skip CustomResourceDefinition -"
+// CustomResourceDefinition and ServiceMonitor have no schema kubeconform
+// knows; test/chart looks at those objects.
+const kubeconformArgs = "-strict -summary -kubernetes-version 1.31.0 " +
+	"-skip CustomResourceDefinition,ServiceMonitor -"
 
 // goEnvFor returns the environment the fake go recorded for the first call
 // whose arguments start with the given prefix.
@@ -132,6 +135,14 @@ func TestHelmValidate_DefaultSetsCoverTheChartToggles(t *testing.T) {
 		"--set metrics.enabled=false",
 		"--set metrics.secure=false",
 		"--set serviceAccount.create=false,serviceAccount.name=existing",
+		"--set rbac.helperRoles.create=false",
+		"--set rbac.helperRoles.aggregateToEdit=true,rbac.helperRoles.aggregateToView=true",
+		"--set metrics.certSecretName=metrics-cert",
+		"--set metrics.serviceMonitor.enabled=true",
+		"--set metrics.secure=false,metrics.serviceMonitor.enabled=true",
+		"--set replicaCount=2",
+		"--set healthProbe.port=9440",
+		"--set log.level=debug,log.format=console",
 		"--set migrations.storedImageTag=false",
 	} {
 		if !strings.Contains(all+"\n", toggle+"\n") {

@@ -94,6 +94,14 @@ func controllerOptionsFor(
 	return options, options.Validate()
 }
 
+// logOptions is how the operator logs when no --zap flag says otherwise: as
+// a workload does, in JSON, at info level, with a stack trace for errors
+// only. --zap-devel turns on what a developer wants at a terminal (`make
+// run` passes it), and --zap-log-level and --zap-encoder set one alone.
+func logOptions() zap.Options {
+	return zap.Options{}
+}
+
 // nolint:gocyclo
 func main() {
 	var metricsAddr string
@@ -144,9 +152,7 @@ func main() {
 			"pgpilot.io/keep-image-tag=true. Set to false to leave every stored tag as it is.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	opts := zap.Options{
-		Development: true,
-	}
+	opts := logOptions()
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -206,10 +212,11 @@ func main() {
 	// generate self-signed certificates for the metrics server. While convenient for development and testing,
 	// this setup is not recommended for production.
 	//
-	// TODO(user): If you enable certManager, uncomment the following lines:
-	// - [METRICS-WITH-CERTS] at config/default/kustomization.yaml to generate and use certificates
-	// managed by cert-manager for the metrics server.
-	// - [PROMETHEUS-WITH-CERTS] at config/prometheus/kustomization.yaml for TLS certification.
+	// For a certificate from cert-manager: with kustomize, uncomment the
+	// [CERTMANAGER] and [METRICS-WITH-CERTS] sections of
+	// config/default/kustomization.yaml (and [PROMETHEUS-WITH-CERTS] of
+	// config/prometheus/kustomization.yaml for the scrape); with Helm, set
+	// metrics.certSecretName.
 	if len(metricsCertPath) > 0 {
 		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
 			"metrics-cert-path", metricsCertPath, "metrics-cert-name", metricsCertName, "metrics-cert-key", metricsCertKey)
