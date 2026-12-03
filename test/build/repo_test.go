@@ -539,6 +539,7 @@ func TestMain_BuildsTheManagerThroughTheControllerPackage(t *testing.T) {
 		"credentialsRecheck:    credentialsRecheck,",
 		"migrateStoredImageTag: migrateStoredImageTag,",
 		"collectorRunAsUser:    collectorRunAsUser,",
+		"allowedImageRepositories: allowedImageRepositories,",
 		"}, serviceMonitorEnabled, dc)",
 	} {
 		if !strings.Contains(main, call) {
@@ -557,6 +558,15 @@ func TestMain_BuildsTheManagerThroughTheControllerPackage(t *testing.T) {
 	}
 	if !strings.Contains(main, `flag.BoolVar(&migrateStoredImageTag, "migrate-stored-image-tag", true,`) {
 		t.Error("the --migrate-stored-image-tag flag is gone or no longer on by default")
+	}
+	// Empty means every image is allowed: a default of anything else would
+	// remove collectors at the upgrade.
+	if !strings.Contains(main, `flag.StringVar(&allowedImageRepositories, "allowed-image-repositories", "",`) {
+		t.Error("the --allowed-image-repositories flag is gone or no longer empty by default")
+	}
+	if !strings.Contains(main,
+		`flag.StringVar(&collectorRunAsUser, "collector-run-as-user", controller.CollectorUserAuto,`) {
+		t.Error("the --collector-run-as-user flag is gone or no longer auto by default")
 	}
 }
 

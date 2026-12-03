@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -63,6 +64,8 @@ type commandLine struct {
 	credentialsRecheck    time.Duration
 	migrateStoredImageTag bool
 	collectorRunAsUser    string
+	// allowedImageRepositories is a list separated by commas.
+	allowedImageRepositories string
 }
 
 // controllerOptionsFor turns the command line, and what the cluster says
@@ -77,11 +80,16 @@ func controllerOptionsFor(
 	if err != nil {
 		return controller.Options{}, fmt.Errorf("decide which user the collectors run as: %w", err)
 	}
+	imagePolicy, err := builder.ParseImagePolicy(strings.Split(flags.allowedImageRepositories, ","))
+	if err != nil {
+		return controller.Options{}, fmt.Errorf("--allowed-image-repositories: %w", err)
+	}
 	options := controller.Options{
 		ServiceMonitorEnabled: serviceMonitorEnabled,
 		CredentialsRecheck:    flags.credentialsRecheck,
 		KeepStoredImageTag:    !flags.migrateStoredImageTag,
 		CollectorRunAsUser:    collectorUser,
+		ImagePolicy:           imagePolicy,
 	}
 	return options, options.Validate()
 }
@@ -99,6 +107,7 @@ func main() {
 	var credentialsRecheck time.Duration
 	var migrateStoredImageTag bool
 	var collectorRunAsUser string
+	var allowedImageRepositories string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -122,6 +131,12 @@ func main() {
 		"The user the pgwatch container of every collector runs as: a user ID, \"none\" to name no user and "+
 			"leave it to the platform (OpenShift assigns one from the range of the namespace), or \"auto\" "+
 			"for 65534, except on OpenShift, where no user is named but in the namespaces OpenShift assigns none in.")
+	flag.StringVar(&allowedImageRepositories, "allowed-image-repositories", "",
+		"The repositories a monitor may take the image of its collector from, separated by commas: a repository "+
+			"(registry.example.com/mirror/pgwatch), or a beginning that ends in / for all below it "+
+			"(registry.example.com/mirror/). Empty allows every image. Every tag of the operator's default "+
+			"repository is always allowed. A collector that names an image that is not allowed is removed "+
+			"where its monitor is not reconciled to the end.")
 	flag.BoolVar(&migrateStoredImageTag, "migrate-stored-image-tag", true,
 		"Remove, once at start, the pgwatch image tag that operator releases up to v1.0.2 wrote into the spec "+
 			"of the monitors they reconciled, so that those monitors run the pgwatch release of this operator. "+
@@ -232,6 +247,8 @@ func main() {
 		credentialsRecheck:    credentialsRecheck,
 		migrateStoredImageTag: migrateStoredImageTag,
 		collectorRunAsUser:    collectorRunAsUser,
+
+		allowedImageRepositories: allowedImageRepositories,
 	}, serviceMonitorEnabled, dc)
 	if err != nil {
 		setupLog.Error(err, "invalid command line")
@@ -239,6 +256,8 @@ func main() {
 	}
 	setupLog.Info("user of the collector containers",
 		"runAsUser", controllerOptions.CollectorRunAsUser.String(), "collector-run-as-user", collectorRunAsUser)
+	setupLog.Info("images the collectors may run, besides the default",
+		"repositories", controllerOptions.ImagePolicy.String())
 
 	mgr, err := ctrl.NewManager(restConfig, controller.ManagerOptions(ctrl.Options{
 		Scheme:                 scheme,

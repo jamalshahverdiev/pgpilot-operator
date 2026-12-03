@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	monitoringv1 "github.com/prometheus-operator/prometheus-operator/pkg/apis/monitoring/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -77,7 +78,11 @@ var _ = Describe("With the ServiceMonitor API present", Ordered, func() {
 		operator, err := env.AddUser(envtest.User{Name: operatorUser}, &rest.Config{QPS: 1000, Burst: 2000})
 		Expect(err).NotTo(HaveOccurred())
 
-		options := Options{ServiceMonitorEnabled: true, CredentialsRetry: testCredentialsRetry}
+		// This manager runs with a list of allowed image repositories; the
+		// one of the main suite runs without.
+		allowed, err := builder.ParseImagePolicy([]string{"registry.example.com/mirror/"})
+		Expect(err).NotTo(HaveOccurred())
+		options := Options{ServiceMonitorEnabled: true, CredentialsRetry: testCredentialsRetry, ImagePolicy: allowed}
 		mgr, err := ctrl.NewManager(operator.Config(), ManagerOptions(ctrl.Options{
 			Scheme:  scheme.Scheme,
 			Metrics: metricsserver.Options{BindAddress: "0"},
@@ -208,6 +213,160 @@ var _ = Describe("With the ServiceMonitor API present", Ordered, func() {
 			g.Expect(cond).NotTo(BeNil())
 			g.Expect(cond.Status).To(Equal(metav1.ConditionTrue))
 		}, timeout, interval).Should(Succeed())
+	})
+
+	// What a Prometheus selects ServiceMonitors by, how often it scrapes, and
+	// whether there is a ServiceMonitor at all, is the monitor's to say.
+	It("generates the ServiceMonitor as spec.serviceMonitor says, and none when it is turned off", func() {
+		key := types.NamespacedName{Name: "pgpilot-orders", Namespace: ns}
+		patchMonitor(`{"spec":{"serviceMonitor":{"interval":"15s","scrapeTimeout":"5s","labels":{"release":"kube-prometheus-stack"}},` +
+			`"serviceMetadata":{"labels":{"team":"orders","release":"of-the-service"}}}}`)
+		Eventually(func(g Gomega) {
+			var sm monitoringv1.ServiceMonitor
+			g.Expect(admin.Get(context.TODO(), key, &sm)).To(Succeed())
+			g.Expect(sm.Spec.Endpoints[0].Interval).To(BeEquivalentTo("15s"))
+			g.Expect(sm.Spec.Endpoints[0].ScrapeTimeout).To(BeEquivalentTo("5s"))
+			g.Expect(sm.Labels).To(HaveKeyWithValue("release", "kube-prometheus-stack"))
+			g.Expect(sm.Labels).To(HaveKeyWithValue("team", "orders"))
+			var svc corev1.Service
+			g.Expect(admin.Get(context.TODO(), key, &svc)).To(Succeed())
+			g.Expect(svc.Labels).To(HaveKeyWithValue("release", "of-the-service"))
+		}, timeout, interval).Should(Succeed())
+
+		// The API server holds the timeout to the interval.
+		obj := &pgpilotv1.PgpilotMonitor{}
+		obj.Name, obj.Namespace = "orders", ns
+		err := admin.Patch(context.TODO(), obj, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec":{"serviceMonitor":{"scrapeTimeout":"20s"}}}`)))
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "got: %v", err)
+
+		patchMonitor(`{"spec":{"serviceMonitor":{"enabled":false}}}`)
+		Eventually(func() bool {
+			return apierrors.IsNotFound(admin.Get(context.TODO(), key, &monitoringv1.ServiceMonitor{}))
+		}, timeout, interval).Should(BeTrue())
+		Expect(admin.Get(context.TODO(), key, &corev1.Service{})).To(Succeed(), "the Service is still wanted")
+		Eventually(func(g Gomega) {
+			g.Expect(serviceMonitorCondition(g)).To(BeNil(), "a monitor that is to have no ServiceMonitor reports on none")
+		}, timeout, interval).Should(Succeed())
+		Eventually(func(g Gomega) {
+			var events corev1.EventList
+			g.Expect(admin.List(context.TODO(), &events, client.InNamespace(ns))).To(Succeed())
+			var said []string
+			for _, e := range events.Items {
+				if e.Reason == "ScrapeTargetRemoved" {
+					said = append(said, e.Message)
+				}
+			}
+			g.Expect(said).To(ContainElement("ServiceMonitor pgpilot-orders removed: spec.serviceMonitor.enabled is false"))
+		}, timeout, interval).Should(Succeed())
+
+		// Back to what the other specs of this container start from.
+		patchMonitor(`{"spec":{"serviceMonitor":null,"serviceMetadata":null}}`)
+		Eventually(func(g Gomega) {
+			var sm monitoringv1.ServiceMonitor
+			g.Expect(admin.Get(context.TODO(), key, &sm)).To(Succeed())
+			g.Expect(sm.Spec.Endpoints[0].Interval).To(BeEquivalentTo("30s"))
+			g.Expect(sm.Spec.Endpoints[0].ScrapeTimeout).To(BeEquivalentTo("10s"))
+			g.Expect(sm.Labels).NotTo(HaveKey("release"))
+		}, timeout, interval).Should(Succeed())
+	})
+
+	// The operator of this container may run its default image and the
+	// images below registry.example.com/mirror/.
+	It("runs no collector for an image that is not allowed, and removes the one that ran", func() {
+		monitor := &pgpilotv1.PgpilotMonitor{}
+		monitor.Name, monitor.Namespace = "elsewhere", ns
+		monitor.Spec.Database = pgpilotv1.DatabaseRef{
+			Host: "pg.example.com", Database: "appdb",
+			CredentialsSecret: &pgpilotv1.CredentialsSecretRef{Name: "db-creds"},
+		}
+		monitor.Spec.Metrics = pgpilotv1.MetricsSpec{Preset: "basic"}
+		monitor.Spec.Sinks = pgpilotv1.SinksSpec{Prometheus: &pgpilotv1.PrometheusSink{Enabled: true}}
+		monitor.Spec.Image.Repository = "evil.example.com/miner"
+		Expect(admin.Create(context.TODO(), monitor)).To(Succeed())
+		monitorKey := client.ObjectKeyFromObject(monitor)
+		depKey := types.NamespacedName{Name: "pgpilot-elsewhere", Namespace: ns}
+
+		ready := func(g Gomega) *metav1.Condition {
+			var m pgpilotv1.PgpilotMonitor
+			g.Expect(admin.Get(context.TODO(), monitorKey, &m)).To(Succeed())
+			g.Expect(m.Status.ObservedGeneration).To(Equal(m.Generation))
+			cond := meta.FindStatusCondition(m.Status.Conditions, "Ready")
+			g.Expect(cond).NotTo(BeNil())
+			return cond
+		}
+		refused := func(g Gomega) {
+			cond := ready(g)
+			g.Expect(cond.Reason).To(Equal("ImageNotAllowed"), cond.Message)
+			g.Expect(cond.Message).To(ContainSubstring("registry.example.com/mirror/"))
+			g.Expect(apierrors.IsNotFound(admin.Get(context.TODO(), depKey, &appsv1.Deployment{}))).To(BeTrue())
+		}
+		setRepository := func(repository string) {
+			GinkgoHelper()
+			Expect(admin.Patch(context.TODO(), monitor, client.RawPatch(types.MergePatchType,
+				[]byte(`{"spec":{"image":{"repository":"`+repository+`"}}}`)))).To(Succeed())
+		}
+
+		Eventually(refused, timeout, interval).Should(Succeed())
+		names, err := configMapNames(admin, monitorKey)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(names).To(BeEmpty(), "nothing is generated for a monitor whose image is refused")
+
+		setRepository("registry.example.com/mirror/pgwatch")
+		Eventually(func(g Gomega) {
+			var dep appsv1.Deployment
+			g.Expect(admin.Get(context.TODO(), depKey, &dep)).To(Succeed())
+			g.Expect(dep.Spec.Template.Spec.Containers[0].Image).To(Equal("registry.example.com/mirror/pgwatch:6.2.0"))
+			g.Expect(ready(g).Reason).NotTo(Equal("ImageNotAllowed"))
+		}, timeout, interval).Should(Succeed())
+
+		// The monitor turns to an image that is not allowed. Nothing is
+		// rolled out, and the collector it has, of an image that is, stays.
+		setRepository("ghcr.io/acme/pgwatch")
+		Eventually(func(g Gomega) {
+			cond := ready(g)
+			g.Expect(cond.Reason).To(Equal("ImageNotAllowed"), cond.Message)
+			var dep appsv1.Deployment
+			g.Expect(admin.Get(context.TODO(), depKey, &dep)).To(Succeed())
+			g.Expect(dep.Spec.Template.Spec.Containers[0].Image).To(Equal("registry.example.com/mirror/pgwatch:6.2.0"))
+		}, timeout, interval).Should(Succeed())
+
+		// A collector that runs an image that is not allowed, as one would
+		// that was rolled out before the operator had its list: it goes.
+		Eventually(func(g Gomega) {
+			var dep appsv1.Deployment
+			g.Expect(admin.Get(context.TODO(), depKey, &dep)).To(Succeed())
+			dep.Spec.Template.Spec.Containers[0].Image = "ghcr.io/acme/pgwatch:6.2.0"
+			g.Expect(admin.Update(context.TODO(), &dep)).To(Succeed())
+		}, timeout, interval).Should(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(admin.Get(context.TODO(), depKey, &appsv1.Deployment{}))
+		}, timeout, interval).Should(BeTrue())
+		Eventually(func(g Gomega) {
+			var events corev1.EventList
+			g.Expect(admin.List(context.TODO(), &events, client.InNamespace(ns))).To(Succeed())
+			var said []string
+			for _, e := range events.Items {
+				if e.Reason == "CollectorRemoved" && e.InvolvedObject.Name == "elsewhere" {
+					said = append(said, e.Message)
+				}
+			}
+			g.Expect(said).To(ConsistOf("Deployment pgpilot-elsewhere removed: it names an image that is not of a " +
+				"repository the operator is allowed to run"))
+		}, timeout, interval).Should(Succeed())
+
+		// The monitor of the other specs names no image. It runs, and under
+		// a list its pod names the registry of the default image.
+		var orders appsv1.Deployment
+		Expect(admin.Get(context.TODO(), types.NamespacedName{Name: "pgpilot-orders", Namespace: ns}, &orders)).To(Succeed())
+		Expect(orders.Spec.Template.Spec.Containers[0].Image).To(Equal("docker.io/cybertecpostgresql/pgwatch:6.2.0"))
+		// Nothing collects garbage in this API server: what the monitor
+		// leaves behind would be in the way of the specs that follow.
+		Expect(admin.Delete(context.TODO(), monitor)).To(Succeed())
+		labelled := client.MatchingLabels{builder.LabelMonitorName: "elsewhere"}
+		for _, kind := range []client.Object{&monitoringv1.ServiceMonitor{}, &corev1.Service{}, &corev1.ConfigMap{}} {
+			Expect(admin.DeleteAllOf(context.TODO(), kind, client.InNamespace(ns), labelled)).To(Succeed())
+		}
 	})
 
 	It("keeps only its own ServiceMonitors in the cache", func() {

@@ -495,6 +495,46 @@ type ObjectMetadataOverrides struct {
 	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
+// ServiceMonitorSpec sets how the ServiceMonitor of a monitor is generated.
+// It is of use only where the cluster has the ServiceMonitor API of the
+// prometheus-operator and the monitor has its Prometheus sink on.
+// +kubebuilder:validation:XValidation:rule="!has(self.scrapeTimeout) || duration(self.scrapeTimeout) <= (has(self.interval) ? duration(self.interval) : duration('30s'))",message="scrapeTimeout must not be longer than interval, which is 30s unless it is set"
+type ServiceMonitorSpec struct {
+	// enabled says whether a ServiceMonitor is generated at all. Turn it
+	// off where the collector is scraped another way, by pod or Service
+	// annotations for example: a Prometheus that also selects the
+	// ServiceMonitor would scrape every series twice.
+	// +kubebuilder:default=true
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// interval is how often Prometheus scrapes the collector, as a Go
+	// duration ("15s", "1m"). 30s unless set, and at most 5m: Prometheus
+	// returns a series for five minutes after its last sample, so a longer
+	// interval would leave gaps in every one. Shorter than the intervals
+	// the metrics are collected at it brings nothing new: pgwatch serves
+	// what it last collected.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('5m')",message="interval must be a duration from 1s to 5m, e.g. 15s or 1m"
+	// +optional
+	Interval *metav1.Duration `json:"interval,omitempty"`
+
+	// scrapeTimeout is how long Prometheus waits for an answer, at most
+	// the interval. 10s unless set, or the interval where that is shorter.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s') && duration(self) <= duration('5m')",message="scrapeTimeout must be a duration from 1s to 5m, e.g. 10s"
+	// +optional
+	ScrapeTimeout *metav1.Duration `json:"scrapeTimeout,omitempty"`
+
+	// labels are added to the ServiceMonitor, on top of the labels of
+	// serviceMetadata, which it also carries. A Prometheus selects the
+	// ServiceMonitors it reads by label; that of the kube-prometheus-stack
+	// chart wants "release: <name of the Helm release>".
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$') && k.indexOf('/') <= 253)",message="label keys must be valid Kubernetes label keys: an optional lower-case DNS subdomain prefix and '/', then at most 63 alphanumeric characters, '-', '_' or '.', starting and ending with an alphanumeric character"
+	// +kubebuilder:validation:XValidation:rule="!self.exists(k, k.startsWith('pgpilot.io/'))",message="label keys under pgpilot.io/ are reserved for the operator"
+	// +optional
+	Labels map[string]LabelValue `json:"labels,omitempty"`
+}
+
 // PgpilotMonitorSpec defines the desired state of a PgpilotMonitor.
 // One PgpilotMonitor produces exactly one pgwatch Deployment (1 replica)
 // plus its ConfigMap and Service.
@@ -529,6 +569,12 @@ type PgpilotMonitorSpec struct {
 	// ServiceMonitor selection.
 	// +optional
 	ServiceMetadata ObjectMetadataOverrides `json:"serviceMetadata,omitempty"`
+
+	// serviceMonitor sets how the ServiceMonitor of the monitor is
+	// generated: whether at all, how often it is scraped, and the labels a
+	// Prometheus selects it by.
+	// +optional
+	ServiceMonitor *ServiceMonitorSpec `json:"serviceMonitor,omitempty"`
 
 	// scheduling says where the collector pod may run: node selector,
 	// tolerations, affinity, topology spread constraints, priority class.

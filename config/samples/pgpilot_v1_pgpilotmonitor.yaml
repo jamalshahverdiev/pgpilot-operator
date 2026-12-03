@@ -62,3 +62,13 @@ spec:
   serviceMetadata:
     labels:
       monitoring: enabled
+
+  # The ServiceMonitor, where the cluster has the prometheus-operator. A
+  # kube-prometheus-stack reads only the ones labelled with its release.
+  # The annotations of podMetadata above and a ServiceMonitor are two ways to
+  # be scraped: a Prometheus that goes by both scrapes every series twice,
+  # and needs `enabled: false` here.
+  serviceMonitor:
+    interval: 30s
+    labels:
+      release: kube-prometheus-stack

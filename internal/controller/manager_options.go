@@ -54,6 +54,10 @@ type Options struct {
 	// CollectorRunAsUser is the user the pgwatch container runs as; see
 	// ParseCollectorRunAsUser. The zero value is the default user.
 	CollectorRunAsUser CollectorUser
+
+	// ImagePolicy says which images a collector may run; the zero value
+	// allows all of them.
+	ImagePolicy builder.ImagePolicy
 }
 
 // CollectorUser says which user the pgwatch container of every collector
@@ -202,6 +206,7 @@ func (o Options) monitorReconciler() *PgpilotMonitorReconciler {
 		CredentialsRecheck:    o.CredentialsRecheck,
 		CredentialsRetry:      o.CredentialsRetry,
 		CollectorRunAsUser:    o.CollectorRunAsUser,
+		ImagePolicy:           o.ImagePolicy,
 	}
 }
 
