@@ -30,6 +30,8 @@ docs/                              user documentation
 examples/grafana/                  starter dashboard
 hack/testdb, hack/monitoring       a test rig for developers: databases, Prometheus and Grafana
 hack/integration-test.sh           smoke test of an installed operator (make test-integration)
+hack/release.sh                    writes and checks the version of a release (make release-prepare, release-check)
+.github/workflows/                 checks for pull requests and main; release.yml publishes for a pushed tag
 test/build                         tests of the Makefile, the workflows, the docs and the scripts
 test/chart                         tests of the Helm chart (render with helm)
 test/collector                     the generated configuration against a real pgwatch and PostgreSQL
@@ -64,6 +66,8 @@ The tests named here fail when one side is forgotten.
 | a value of the chart | read it in the template so that it may be missing (`dig`, `default`); add it to the cases of the upgrade test; `docs/` where it is named | `TestRender_ValuesOfThePublishedReleaseRenderAsTheDefaults`, `TestDocs_NameValuesTheChartHas` |
 | the manifests under `test/e2e/testdata` | nothing: the e2e suite and `hack/integration-test.sh` both apply them | `TestIntegrationScript_IsTheCheckOfTheE2ESuite` |
 | the pgwatch release | see below | builder and collector tests |
+| the version of the operator or of the chart | never by hand: `make release-prepare` writes it into every place (`docs/releasing.md`) | `TestVersions_ImageTagIsConsistent`, `TestRelease_TheTreeIsConsistentWithItsChangelog` |
+| a workflow | the checking workflows share rules (pinned actions, read-only token, time limits); `release.yml` has its own | `TestWorkflows_AreLeastPrivilegeAndBounded`, `TestReleaseWorkflow_PublishesOnlyWhatWasChecked` |
 
 ## After a change
 
@@ -141,6 +145,14 @@ without it; a test of a document or a script reads the real file.
 
 The registry is redistributed under pgwatch's BSD-3-Clause licence, which is
 in `internal/builder/pgwatchdata/LICENSE`.
+
+## Changes and releases
+
+Every change that a user can notice gets an entry under `## Unreleased` in
+`CHANGELOG.md`, with an "Upgrade notes" part where an upgrade needs
+attention. A release turns that section into the section of a version; the
+steps, and what publishes the image and the chart, are in
+`docs/releasing.md`. Tagging and publishing are the maintainer's to do.
 
 ## Scaffolding
 

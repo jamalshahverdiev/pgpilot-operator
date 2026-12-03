@@ -77,10 +77,13 @@ pod both take it from here.
 {{- /* healthProbe.bindAddress is what the chart had before. ":8081" was its
        default and comes with the stored values of every earlier release
        (helm upgrade --reuse-values): it says nothing. Another address was
-       set by someone, and is refused rather than dropped. */ -}}
-{{- $legacy := toString (dig "bindAddress" "" $healthProbe) -}}
+       set by someone, and is refused rather than dropped. An empty value
+       and null are no address: null is what is left of
+       "--set healthProbe.bindAddress=null" where the chart has no default
+       to fall back to. */ -}}
+{{- $legacy := toString (dig "bindAddress" "" $healthProbe | default "") -}}
 {{- if and $legacy (ne $legacy ":8081") (ne $legacy (printf ":%s" $port)) -}}
-{{- fail (printf "healthProbe.bindAddress (%q) is no longer a value of this chart: set healthProbe.port, which the probes of the pod follow as well, and take the old value out (--set healthProbe.bindAddress=null)" $legacy) -}}
+{{- fail (printf "healthProbe.bindAddress (%q) is no longer a value of this chart: set healthProbe.port to its port, which the probes of the pod follow as well. An address that is more than a port has to be emptied too (--set healthProbe.bindAddress=\"\"; with --reuse-values null does not remove a stored value)" $legacy) -}}
 {{- end -}}
 {{- $port -}}
 {{- end }}

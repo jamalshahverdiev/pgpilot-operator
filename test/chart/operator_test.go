@@ -678,8 +678,24 @@ func TestRender_HealthProbePort(t *testing.T) {
 
 	out := renderFailure(t, "--set", "healthProbe.bindAddress=:9999")
 	if !strings.Contains(out, "healthProbe.bindAddress") || !strings.Contains(out, "set healthProbe.port") ||
-		!strings.Contains(out, "--set healthProbe.bindAddress=null") {
+		!strings.Contains(out, `--set healthProbe.bindAddress=""`) {
 		t.Errorf("an address the probes would not follow is not refused with what to set:\n%s", out)
+	}
+	// What the message says to do works: the port of the old address, and
+	// for an address with a host in it the value emptied. null is what is
+	// left of a value that was taken out where the chart has no default.
+	t.Run("the port of the address that was stored", func(t *testing.T) {
+		check(t, 9999, "--set", "healthProbe.bindAddress=:9999,healthProbe.port=9999")
+	})
+	t.Run("the old address emptied", func(t *testing.T) {
+		check(t, 9999, "--set", "healthProbe.port=9999", "--set", "healthProbe.bindAddress=")
+	})
+	t.Run("the old address taken out", func(t *testing.T) {
+		check(t, 8081, "--set", "healthProbe.bindAddress=null")
+	})
+	if out := renderFailure(t, "--set", "healthProbe.bindAddress=127.0.0.1:9999,healthProbe.port=9999"); !strings.Contains(
+		out, "healthProbe.bindAddress") {
+		t.Errorf("an address with a host in it is dropped without a word:\n%s", out)
 	}
 	if out := renderFailure(t, "--set", "healthProbe.port=8443"); !strings.Contains(out, "port of the metrics endpoint") {
 		t.Errorf("the port of the metrics endpoint is not refused:\n%s", out)
@@ -885,17 +901,43 @@ func TestDocs_NameValuesTheChartHas(t *testing.T) {
 	}
 }
 
-// unreleased returns the section of the changelog about what is not
-// released yet.
+// unreleased returns the newest changes the changelog describes: what is
+// under "Unreleased", and in the commit of a release, where that section is
+// empty, the section of the release.
 func unreleased(t *testing.T) string {
 	t.Helper()
-	changelog := string(readFile(t, filepath.Join(repoRoot, "CHANGELOG.md")))
+	return newestChanges(t, string(readFile(t, filepath.Join(repoRoot, "CHANGELOG.md"))))
+}
+
+func newestChanges(t *testing.T, changelog string) string {
+	t.Helper()
 	_, rest, found := strings.Cut(changelog, "\n## Unreleased\n")
 	if !found {
 		t.Fatal("CHANGELOG.md has no Unreleased section")
 	}
-	section, _, _ := strings.Cut(rest, "\n## ")
-	return section
+	for {
+		section, after, more := strings.Cut(rest, "\n## ")
+		if strings.TrimSpace(section) != "" || !more {
+			return section
+		}
+		// The heading of the next section, and what is under it.
+		_, rest, _ = strings.Cut(after, "\n")
+	}
+}
+
+// The tests that read the changelog go on reading it in the commit of a
+// release, where `make release-prepare` has moved everything from
+// "Unreleased" to the section of the release.
+func TestNewestChanges_AreTheReleaseWhenNothingIsUnreleased(t *testing.T) {
+	for name, c := range map[string]struct{ changelog, want string }{
+		"between releases":   {"# Changelog\n\n## Unreleased\n\n- new\n\n## v1.0.0\n\n- old\n", "\n- new\n"},
+		"a release":          {"# Changelog\n\n## Unreleased\n\n## v1.1.0\n\n- new\n\n## v1.0.0\n\n- old\n", "\n- new\n"},
+		"nothing but a head": {"# Changelog\n\n## Unreleased\n", ""},
+	} {
+		if got := newestChanges(t, c.changelog); got != c.want {
+			t.Errorf("%s: newest changes %q, want %q", name, got, c.want)
+		}
+	}
 }
 
 // clusterRolesOf renders the chart as a release of that name and returns the
