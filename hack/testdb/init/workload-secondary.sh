@@ -10,8 +10,12 @@ HOST="${TARGET_HOST:-postgres-secondary}"
 DB="${TARGET_DB:-app_secondary}"
 USER="${TARGET_USER:-postgres}"
 
+# run executes one batch and carries on when it fails: the workload outlives
+# a database that restarts. What psql says of a failure is not thrown away,
+# so a statement that is wrong shows in `docker logs`.
 run() {
-    psql -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 -c "$1" >/dev/null 2>&1 || true
+    psql -q -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 -c "$1" >/dev/null ||
+        echo "[workload-secondary] a batch failed" >&2
 }
 
 echo "[workload-secondary] starting workload against ${HOST}/${DB}"

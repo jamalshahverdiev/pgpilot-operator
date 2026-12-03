@@ -31,9 +31,14 @@ helm install pgpilot-operator oci://registry-1.docker.io/jamalshahverdiev/pgpilo
   --namespace pgpilot-system --create-namespace
 ```
 
-### Create a Secret
+### Create a namespace and a Secret
+
+The monitor, its Secret and the collector the operator runs for it live in
+one namespace:
 
 ```bash
+kubectl create namespace my-team
+
 kubectl create secret generic my-db-creds \
   --namespace my-team \
   --from-literal=username=pgwatch \

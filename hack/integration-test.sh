@@ -219,7 +219,8 @@ if retry "$SERIES_TIMEOUT" has_series pgwatch_instance_up 1; then
 else
   fail "no pgwatch_instance_up of 1 for dbname=${MONITOR}, namespace=${MONITOR_NS}"
   # What pgwatch serves for a database it could not connect to.
-  if scrape | grep -q "^pgwatch_instance_up{dbname=\"${MONITOR}\"} 0"; then
+  served="$(scrape || true)"
+  if grep -q "^pgwatch_instance_up{dbname=\"${MONITOR}\"} 0" <<< "$served"; then
     info "the collector runs and cannot connect or log in to the database: see its log below"
   fi
 fi

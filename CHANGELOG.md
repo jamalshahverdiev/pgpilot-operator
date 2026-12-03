@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+### Documentation, examples and the developer rig
+
+- The scrape configuration of the observability guide turned every target
+  into the address `<port>:<port>`, and selected every annotated pod of the
+  cluster. It now keeps the collectors only and builds the address from the
+  pod's IP, IPv6 included.
+- The samples name no namespace:
+  `kubectl apply -k config/samples -n <namespace>` works in one of your
+  choosing, and the header of the sample says which Secret it needs. Their
+  example SQL is keyed to PostgreSQL 14, the oldest version the built-in
+  metrics cover.
+- The example NetworkPolicy of the operator is in `pgpilot-system`, where
+  the quickstart installs it, allows the API server on 6443 as well as 443,
+  and names the cluster's DNS.
+- The "Checkpoint rate" panel of the starter dashboard showed nothing on
+  PostgreSQL 17 and newer, where the counters moved to
+  `pg_stat_checkpointer`. It reads both.
+- `status.configHash` was described as changing with every rollout. It
+  covers the generated configuration only; a changed image, metrics port or
+  Secret replaces the pod under the same hash.
+- While a collector cannot reach its database, pgwatch writes a
+  `pgwatch_instance_up` of `0` that carries the label `dbname` alone,
+  without the namespace. The guides say so, the scrape configuration puts
+  the namespace on the target, and the quickstart shows what the `basic`
+  preset really exports.
+- `hack/testdb`: the databases are published on `127.0.0.1` and on the
+  address the cluster reaches the machine by, not on every interface, and
+  the superuser has a password made up for each rig instead of `postgres`.
+  The workload scripts' `DELETE ... LIMIT` was not valid SQL and its error
+  was thrown away, so nothing was ever deleted. `setup.sh` waits for the
+  monitors, not for Deployments that may not exist yet.
+- `hack/monitoring/setup.sh` finds the operator of a Helm install as well,
+  stops when it finds none, stays on the kubectl context it started with,
+  and installs into, and tears down, only a `monitoring` namespace it
+  created itself.
+- `AGENTS.md` describes this repository instead of a freshly scaffolded
+  kubebuilder project.
+
 ### Tests
 
 - **The e2e suite runs a monitor.** `make test-e2e` used to check that the
@@ -1033,7 +1071,15 @@ Security and installation fixes. Upgrading is recommended for every install.
 
 ## v1.0.1
 
-Testbed enhancements — no operator code changes.
+Testbed enhancements. The operator behaves as in v1.0.0; two things around
+it changed:
+
+- The Go module path was corrected, from
+  `github.com/jamalshahverdiyev/pgpilot-operator` to
+  `github.com/jamalshahverdiev/pgpilot-operator`, in `go.mod`, `PROJECT` and
+  every import. Code that imported `api/v1` under the old path has to change
+  the path.
+- The kustomize manifests name the published image instead of a placeholder.
 
 - Added third test database (`app_tertiary` on `:15434`) with analytics schema
   (tenants, events, reports), FK-missing joins, unused indexes and HOT-update
@@ -1048,7 +1094,8 @@ Testbed enhancements — no operator code changes.
 
 ## v1.0.0
 
-Initial release of pgpilot-operator.
+Initial release of pgpilot-operator. (It was published as an image and a
+chart; the repository has no `v1.0.0` tag.)
 
 ### Features
 
@@ -1064,7 +1111,9 @@ Initial release of pgpilot-operator.
 - Finalizer for clean deletion
 - Event recorder: Normal/Warning events for key lifecycle transitions
 - Hardened security: non-root, read-only root FS, drop ALL capabilities, least-privilege RBAC
-- Helm chart with toggles for CRDs, leader election, RBAC, ServiceMonitor
+- Helm chart with toggles for CRDs, leader election, RBAC and the operator's
+  metrics endpoint. (This entry used to list a ServiceMonitor toggle, which
+  the chart did not have before the release after v1.0.2.)
 - GitHub Actions CI: lint (Go + Helm), unit tests, envtest, e2e (kind)
 - Release artifacts: Docker image (Docker Hub) + Helm OCI chart, published manually via `make docker-push` + `helm push`
 - Documentation: quickstart, CRD reference, architecture, observability, troubleshooting

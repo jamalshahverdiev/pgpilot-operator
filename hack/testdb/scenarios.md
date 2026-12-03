@@ -54,9 +54,9 @@ Expected signals (climb over ~2–5 minutes):
 
 | Metric | Direction |
 |--------|-----------|
-| `pgwatch_table_bloat_approx_summary_sql_approx_bloat_percentage` | ↑ |
+| `pgwatch_table_bloat_approx_summary_sql_approx_bloat_percentage` | flat while the scenario runs, ↑ after it is stopped and autovacuum has run (pgwatch estimates from `pg_class.relpages`; the exhaustive preset collects it every 2 hours) |
 | `pgwatch_table_stats_n_dead_tup{table_name="orders"}` | ↑ |
-| `pgwatch_table_stats_n_mod_since_analyze{table_name="orders"}` | ↑ |
+| `pgwatch_table_stats_seconds_since_last_analyze{table_name="orders"}` | ↑ (nothing analyzes the table while autovacuum is off) |
 | `pgwatch_db_size_size_b` | ↑ |
 
 Recovery: the script's SIGTERM handler re-enables autovacuum so the env
@@ -82,7 +82,8 @@ queries / tuple locks):
 | `pgwatch_backends_longest_tx_seconds` | grows while a holder sleeps |
 | `pgwatch_backends_longest_query_seconds` | grows on waiters (they're blocked mid-query) |
 | `pgwatch_locks_count{locktype="tuple"}` | `== HOLDERS - 1` (waiters) |
-| `pgwatch_locks_mode_count{lockmode="RowShareLock"}` | grows (FOR UPDATE individual row locks) |
+| `pgwatch_locks_mode_count{lockmode="RowShareLock"}` | `HOLDERS x 5`, constant (each session's lock on `users` and its four indexes) |
+| `pgwatch_locks_mode_count{lockmode="AccessExclusiveLock"}` | `HOLDERS - 1` (the waiters' tuple locks) |
 | `pgwatch_db_stats_deadlocks` | stays `0` (no cycles, just blocking) |
 
 ### stress-planner — snapshot pinning + seq_scan storm
@@ -91,8 +92,11 @@ queries / tuple locks):
 
 Three concurrent patterns:
 
-1. Holds a `REPEATABLE READ` transaction with `SELECT pg_sleep(600)` —
-   pins `xmin`, prevents VACUUM's visibility-map updates
+1. Holds a `REPEATABLE READ` transaction open for `SNAPSHOT_SECS` (600)
+   after one `SELECT count(*)`, idle in transaction (the script sleeps in
+   the client, `\! sleep`, not in a query) — pins `xmin`, keeps VACUUM
+   from removing dead rows. When it ends the script opens the next one, so
+   `xmin` stays pinned for as long as the scenario runs
 2. Runs big JOIN on `orders.user_id` (no index) on repeat — drives
    `seq_scan` counter
 3. Bulk `INSERT 500 orders` every 3s — skews planner statistics vs the
@@ -106,7 +110,7 @@ Expected signals:
 |--------|-----------|
 | `pgwatch_table_stats_seq_scan{table_name="orders"}` | ↑ fast |
 | `pgwatch_table_stats_seq_scan{table_name="users"}` | ↑ |
-| `pgwatch_backends_longest_query_seconds` | spikes to snapshot duration |
+| `pgwatch_backends_idleintransaction` | `>= 1` (the snapshot holder; it runs no query, so `longest_query_seconds` does not show it) |
 | `pgwatch_backends_max_xmin_age_tx` | ↑ (xmin pinned by REPEATABLE READ snapshot holder) |
 | `pgwatch_backends_longest_tx_seconds` | ↑ to `SNAPSHOT_SECS` |
 | `pgwatch_table_stats_n_tup_ins{table_name="orders"}` | ↑ (bulk INSERT loop) |
@@ -116,8 +120,9 @@ Expected signals:
 
 **Script:** `stress/idle-tx.sh`
 
-Single `BEGIN;` + `pg_sleep(7200)` = 2 hours. Nothing else — just holds
-a transaction open. Simulates a pod or developer session that crashed
+Single `BEGIN;`, one small `SELECT`, and then nothing for
+`IDLE_TX_SECS` = 2 hours: the script sleeps in the client (`\! sleep`), so
+the session is idle in transaction, not running a query. Simulates a pod or developer session that crashed
 without rolling back. Quiet but blocks VACUUM across the whole DB.
 
 Expected signals:
@@ -126,13 +131,16 @@ Expected signals:
 |--------|----------|
 | `pgwatch_backends_idleintransaction` | `>= 1` |
 | `pgwatch_backends_longest_tx_seconds` | grows to `IDLE_TX_SECS` |
-| `pgwatch_backends_max_xmin_age_tx` | grows with every committed tx on the DB |
+| `pgwatch_backends_max_xmin_age_tx` | mostly absent: a READ COMMITTED transaction holds no snapshot between statements, so there is a value only in a sample that catches another session mid-query. Watch `longest_tx_seconds` and `n_dead_tup`; for an xmin that stays pinned see stress-planner |
 | `pgwatch_table_stats_n_dead_tup` | ↑ slowly (VACUUM ineffective) |
 
 ## Combining scenarios
 
-All four can run at once. A common production failure mode is
+All four can run at once. While stress-locks runs, pgwatch's `table_stats`
+has no rows for `users`: its SQL leaves out a table that someone holds an
+`AccessExclusiveLock` on, so the `seq_scan{table_name="users"}` of
+stress-planner pauses for that time. A common production failure mode is
 `stress-idle-tx` + normal workload → gradual bloat without any obvious
 smoking gun until xid wraparound risk becomes visible. Try that combo
-to see `max_xmin_age_tx` and `n_dead_tup` grow together while the
+to see `longest_tx_seconds` and `n_dead_tup` grow together while the
 system looks otherwise fine.

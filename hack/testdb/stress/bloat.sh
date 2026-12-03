@@ -5,9 +5,11 @@
 # can't keep up.
 #
 # Metrics to watch:
-#   pgwatch_table_bloat_approx_summary_sql_approx_bloat_percentage  — climbs
+#   pgwatch_table_bloat_approx_summary_sql_approx_bloat_percentage  — flat while this runs (pgwatch
+#       estimates it from pg_class.relpages, which nothing refreshes with autovacuum off); it moves
+#       once the scenario is stopped and autovacuum has been over the table
 #   pgwatch_table_stats_n_dead_tup{table_name="orders"}             — climbs
-#   pgwatch_table_stats_n_mod_since_analyze{table_name="orders"}    — climbs
+#   pgwatch_table_stats_seconds_since_last_analyze{table_name="orders"} — climbs
 #   pgwatch_db_size_size_b                                          — climbs
 #
 # On shutdown, re-enables autovacuum so the environment recovers cleanly.
