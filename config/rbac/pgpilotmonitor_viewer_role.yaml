@@ -4,6 +4,11 @@
 # Grants read-only access to pgpilot.io resources.
 # This role is intended for users who need visibility into these resources
 # without permissions to modify them. It is ideal for monitoring purposes and limited-access viewing.
+#
+# A monitor with inline credentials holds its database password in the
+# clear (spec.database.password), and one with a gRPC sink may hold the
+# receiver's in spec.sinks.grpc.endpoint: whoever can read monitors can read
+# those. See docs/security.md.
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

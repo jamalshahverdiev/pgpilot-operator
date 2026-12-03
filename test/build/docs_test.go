@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -226,5 +227,55 @@ func TestDashboard_TellsMonitorsApartByNamespace(t *testing.T) {
 	}
 	if exprs < 10 {
 		t.Errorf("only %d queries were looked at: has the dashboard changed its shape?", exprs)
+	}
+}
+
+// docs/crd-reference.md is the reference of both CRDs: a field that the
+// schema has and the reference does not is one nobody will find. Checked for
+// the fields of spec and status, two levels down. A field counts as named
+// where it is the first cell of a table row or part of a heading, or, for a
+// field whose parent has a section of prose, a code span of its own in that
+// section. What lies below the second level is either documented with its
+// parent or a Kubernetes type that has a reference of its own.
+func TestCRDReference_NamesEveryField(t *testing.T) {
+	reference := readRepoFile(t, "docs/crd-reference.md")
+	for file, kind := range map[string]string{
+		"config/crd/bases/pgpilot.io_pgpilotmonitors.yaml":        "## PgpilotMonitor",
+		"config/crd/bases/pgpilot.io_pgpilotmetriclibraries.yaml": "## PgpilotMetricLibrary",
+	} {
+		// Each kind has its part of the reference; `metrics` of a library
+		// is not documented by `metrics` of a monitor.
+		part := between(t, reference, "\n"+kind+"\n", "\n## ")
+		root := crdSchema(t, file)
+		var walk func(schema map[string]any, path string, depth int)
+		walk = func(schema map[string]any, path string, depth int) {
+			if items, ok := schema["items"].(map[string]any); ok {
+				schema = items
+			}
+			properties, _ := schema["properties"].(map[string]any)
+			for name, raw := range properties {
+				quoted := regexp.QuoteMeta(name)
+				// `name`, `parent.name`, or `name.child` for an object that
+				// has no row of its own.
+				inTable := regexp.MustCompile("(?m)^\\| `([\\w\\[\\]]+\\.)*" + quoted + "(\\[\\])?(\\.[\\w\\[\\]]+)*`")
+				inHeading := regexp.MustCompile("(?m)^#+ [^\n]*\\b" + quoted + "\\b")
+				named := inTable.MatchString(part) || inHeading.MatchString(part)
+				// A section of prose, without a table of its fields.
+				if section := "\n### " + path + "\n"; !named && strings.Contains(part, section) {
+					prose := between(t, part, section, "\n#")
+					named = !strings.Contains(prose, "\n| ") && slices.Contains(codeSpans(prose), name)
+				}
+				if !named {
+					t.Errorf("%s: %s.%s is not in docs/crd-reference.md", filepath.Base(file), path, name)
+				}
+				// The fields of a condition are Kubernetes' own.
+				if child, ok := raw.(map[string]any); ok && depth < 2 && name != "conditions" {
+					walk(child, path+"."+name, depth+1)
+				}
+			}
+		}
+		for _, top := range []string{"spec", "status"} {
+			walk(schemaAt(t, root, top), top, 1)
+		}
 	}
 }
