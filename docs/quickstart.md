@@ -125,10 +125,24 @@ Port-forward to the pgwatch pod and verify Prometheus metrics are exposed:
 
 ```bash
 kubectl port-forward -n demo svc/pgpilot-demo-db 9187:9187
-curl http://localhost:9187/metrics | head -20
+curl -s http://localhost:9187/metrics | grep '^pgwatch_'
 ```
 
-You should see pgwatch metric lines like `pgwatch_db_stats_*`, `pgwatch_backends_*`, etc.
+With the `basic` preset of the example you should see, within a minute:
+
+```
+pgwatch_instance_up{dbname="demo-db",env="demo",namespace="demo"} 1 ...
+pgwatch_db_stats_numbackends{dbname="demo-db",env="demo",namespace="demo",sys_id="..."} 3 ...
+pgwatch_db_size_size_b{dbname="demo-db",env="demo",namespace="demo"} 2.4534039e+07 ...
+pgwatch_wal_xlog_location_b{dbname="demo-db",env="demo",namespace="demo",sys_id="..."} ...
+```
+
+and the rest of `pgwatch_db_stats_*`, `pgwatch_db_size_*` and `pgwatch_wal_*`.
+`pgwatch_instance_up` with the value `0`, and nothing else for the database,
+means the collector runs and cannot connect or log in: see
+[troubleshooting](troubleshooting.md#monitor-is-ready-but-there-are-no-metrics).
+Other presets export more; [observability.md](observability.md#choosing-a-preset)
+lists them.
 
 ## 7. Add custom metrics via PgpilotMetricLibrary
 
@@ -146,7 +160,7 @@ spec:
       description: "Active database sessions"
       interval: 30s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  count(*) AS active
           FROM pg_stat_activity

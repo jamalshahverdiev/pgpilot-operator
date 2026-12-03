@@ -1,7 +1,8 @@
 ## Example: a database that is checked against a certificate authority of
 ## your own, and that asks the collector for a client certificate.
 ##
-## The three Secrets are in the namespace of the monitor:
+## The monitor names no namespace: apply it with `-n <namespace>`. The three
+## Secrets are in that namespace:
 ##   users-db-ca            ca.crt             the authority that signed the
 ##                                             server's certificate
 ##   users-db-monitor-cert  tls.crt, tls.key   a certificate whose common name
@@ -17,7 +18,6 @@ apiVersion: pgpilot.io/v1
 kind: PgpilotMonitor
 metadata:
   name: prod-users-db-tls
-  namespace: team-users
 spec:
   database:
     host: users-db.team-users.svc.cluster.local

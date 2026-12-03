@@ -1,11 +1,12 @@
 ## Example: a collector on a pool of nodes kept for monitoring, with an image
 ## from a private mirror and a statement timeout for its queries.
+##
+## The monitor names no namespace: apply it with `-n <namespace>`.
 
 apiVersion: pgpilot.io/v1
 kind: PgpilotMonitor
 metadata:
   name: prod-orders-db
-  namespace: team-orders
 spec:
   database:
     host: orders-db.team-orders.svc.cluster.local

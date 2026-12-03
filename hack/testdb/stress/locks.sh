@@ -5,11 +5,15 @@
 # application that forgets to commit.
 #
 # Metrics to watch:
-#   pgwatch_backends_longest_tx_seconds                           — grows to holder_secs
-#   pgwatch_backends_longest_query_seconds                        — grows while waiters pile up
-#   pgwatch_backends_idleintransaction                            — equals holders count
-#   pgwatch_locks_count{locktype="transactionid"}                 — grows with waiters
-#   pgwatch_locks_mode_count{lockmode="RowExclusiveLock"}         — same
+# All holders ask for the same rows, so PostgreSQL lets one of them have
+# the lock; that one is idle in transaction and the others wait behind it.
+#   pgwatch_backends_idleintransaction                            — 1 (the holder that has the lock)
+#   pgwatch_backends_longest_tx_seconds                           — grows while a holder sleeps
+#   pgwatch_backends_longest_query_seconds                        — grows on the waiters, blocked mid-query
+#   pgwatch_locks_count{locktype="tuple"}                         — HOLDERS - 1 (the waiters)
+#   pgwatch_locks_mode_count{lockmode="RowShareLock"}             — HOLDERS x 5, constant (each session's
+#                                                                   lock on users and its four indexes)
+#   pgwatch_locks_mode_count{lockmode="AccessExclusiveLock"}      — HOLDERS - 1 (the waiters' tuple locks)
 #   pgwatch_db_stats_deadlocks                                    — should NOT grow (no cycles)
 #
 # On shutdown, all holder backends exit and locks release.
