@@ -189,6 +189,7 @@ echo "go $*" >> "$FAKE_LOGS/calls.log"
   echo "KUBECONFIG=${KUBECONFIG:-}"
   echo "CERT_MANAGER_INSTALL_SKIP=${CERT_MANAGER_INSTALL_SKIP:-}"
   echo "KIND=${KIND:-}"
+  echo "HELM=${HELM:-}"
   echo "KIND_CLUSTER=${KIND_CLUSTER:-}"
   echo "GOTOOLCHAIN=${GOTOOLCHAIN:-}"
   echo "GOROOT=${GOROOT:-<unset>}"
@@ -246,6 +247,7 @@ func (w *workspace) make(t *testing.T, run makeRun, args ...string) (string, err
 		"KUBECTL=" + filepath.Join(w.fakeBin, "kubectl"),
 		"CONTAINER_TOOL=" + filepath.Join(w.fakeBin, "docker"),
 		"KIND=" + filepath.Join(w.fakeBin, "kind"),
+		"HELM=" + filepath.Join(w.fakeBin, "helm"),
 		"LOCALBIN=" + filepath.Join(w.dir, "bin"),
 	}
 	full := make([]string, 0, len(base)+len(args))
@@ -744,7 +746,7 @@ func TestTestE2E_RunsTheSuiteAgainstItsOwnKubeconfig(t *testing.T) {
 			tests = append(tests, call)
 		}
 	}
-	if len(tests) != 1 || tests[0] != "test -tags=e2e ./test/e2e/ -v -ginkgo.v" {
+	if len(tests) != 1 || tests[0] != "test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.timeout=20m -timeout 25m" {
 		t.Fatalf("go test calls = %q", tests)
 	}
 	env := w.log(t, "go.env")
@@ -752,6 +754,7 @@ func TestTestE2E_RunsTheSuiteAgainstItsOwnKubeconfig(t *testing.T) {
 		"KUBECONFIG=" + e2eKubeconfig(w),
 		"CERT_MANAGER_INSTALL_SKIP=true",
 		"KIND=" + filepath.Join(w.fakeBin, "kind"),
+		"HELM=" + filepath.Join(w.fakeBin, "helm"),
 		"KIND_CLUSTER=" + e2eClusterName,
 	} {
 		if !strings.Contains(env, want+"\n") {

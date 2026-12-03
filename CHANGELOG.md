@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Tests
+
+- **The e2e suite runs a monitor.** `make test-e2e` used to check that the
+  operator pod starts and serves its own metrics, and nothing of what the
+  operator is for. It now starts a PostgreSQL in the Kind cluster, creates a
+  PgpilotMonitor with a metric library, and waits for the measurements of
+  pgwatch at the Service; it changes the library and deletes the monitor;
+  and it does all of it twice, with the operator installed by kustomize and
+  by the Helm chart, where it also scrapes the operator's metrics with and
+  without the chart's `metrics-reader` role. The target needs `helm` next to
+  `kind`.
+- **`make test-integration` (`hack/integration-test.sh`) is that check for an
+  operator that is already installed.** It used to point a monitor at a host
+  that does not exist and count conditions that are true without a database.
+  It creates the namespaces `e2e-database` and `e2e-monitors`, deletes what
+  it created when it ends, refuses to start where one of them exists, and
+  stays on the kubectl context it started with.
+
 ### Helm chart and kustomize
 
 - **The metrics of the operator can be scraped on a Helm install.** The chart

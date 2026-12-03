@@ -1,0 +1,23 @@
+# Used by the e2e suite (test/e2e/monitor_test.go) and by hack/integration-test.sh.
+# The same library with a second metric, to see a change of it arrive.
+apiVersion: pgpilot.io/v1
+kind: PgpilotMetricLibrary
+metadata:
+  name: shop
+  namespace: e2e-monitors
+spec:
+  metrics:
+    - name: e2e_orders
+      interval: 5s
+      sqls:
+        "14": |
+          SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS total FROM orders
+      gauges:
+        - "*"
+    - name: e2e_users
+      interval: 5s
+      sqls:
+        "14": |
+          SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS total FROM users
+      gauges:
+        - "*"

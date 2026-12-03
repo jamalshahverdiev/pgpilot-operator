@@ -409,3 +409,65 @@ func TestChart_KnowsEveryFlagOfTheOperator(t *testing.T) {
 		}
 	}
 }
+
+// hack/integration-test.sh is the check of the e2e suite for an operator
+// that is already installed: the two apply the same manifests, to the same
+// namespaces, and look for the same series.
+func TestIntegrationScript_IsTheCheckOfTheE2ESuite(t *testing.T) {
+	if out, err := exec.Command("bash", "-n", filepath.Join(repoRoot, "hack", "integration-test.sh")).
+		CombinedOutput(); err != nil {
+		t.Fatalf("hack/integration-test.sh does not parse: %v\n%s", err, out)
+	}
+	script := readRepoFile(t, "hack/integration-test.sh")
+	suite := readRepoFile(t, "test/e2e/monitor_test.go")
+
+	manifests, err := filepath.Glob(filepath.Join(repoRoot, "test", "e2e", "testdata", "*.yaml"))
+	if err != nil || len(manifests) < 4 {
+		t.Fatalf("manifests of the e2e suite: %v, %v", manifests, err)
+	}
+	for _, manifest := range manifests {
+		name := filepath.Base(manifest)
+		if !strings.Contains(script, "${MANIFESTS}/"+name) {
+			t.Errorf("hack/integration-test.sh does not apply test/e2e/testdata/%s", name)
+		}
+		if !strings.Contains(suite, `"test/e2e/testdata/`+name+`"`) {
+			t.Errorf("the e2e suite does not apply test/e2e/testdata/%s", name)
+		}
+		// Each object is in one of the two namespaces both of them create.
+		for _, ns := range regexp.MustCompile(`(?m)^  namespace: (\S+)$`).FindAllStringSubmatch(
+			readRepoFile(t, "test/e2e/testdata/"+name), -1) {
+			if ns[1] != "e2e-database" && ns[1] != "e2e-monitors" {
+				t.Errorf("test/e2e/testdata/%s puts an object into the namespace %s", name, ns[1])
+			}
+		}
+	}
+	if !strings.Contains(script, "MANIFESTS=test/e2e/testdata\n") {
+		t.Error("hack/integration-test.sh no longer takes its manifests from test/e2e/testdata")
+	}
+	for said, written := range map[string]string{
+		`databaseNamespace = "e2e-database"`: "DATABASE_NS=e2e-database\n",
+		`monitorNamespace = "e2e-monitors"`:  "MONITOR_NS=e2e-monitors\n",
+		`monitorName       = "orders"`:       "MONITOR=orders\n",
+	} {
+		if !strings.Contains(suite, said) || !strings.Contains(script, written) {
+			t.Errorf("the e2e suite (%s) and hack/integration-test.sh (%s) no longer agree",
+				said, strings.TrimSpace(written))
+		}
+	}
+	for _, series := range []string{"pgwatch_instance_up", "pgwatch_e2e_orders_total", "pgwatch_e2e_users_total"} {
+		if !strings.Contains(script, series) || !strings.Contains(suite, `"`+series+`"`) {
+			t.Errorf("the series %s is not looked for by both the e2e suite and hack/integration-test.sh", series)
+		}
+	}
+	// Both run the collector where only restricted pods are admitted, and
+	// both start the database of hack/testdb.
+	for _, both := range []string{"pod-security.kubernetes.io/enforce=restricted", "hack/testdb/init/primary.sql"} {
+		if !strings.Contains(script, both) || !strings.Contains(suite, both) {
+			t.Errorf("%q is not in both the e2e suite and hack/integration-test.sh", both)
+		}
+	}
+	if !regexp.MustCompile(`(?m)^test-integration:[^\n]*\n\thack/integration-test\.sh$`).
+		MatchString(readRepoFile(t, "Makefile")) {
+		t.Error("make test-integration no longer runs hack/integration-test.sh")
+	}
+}

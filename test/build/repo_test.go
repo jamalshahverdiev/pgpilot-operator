@@ -336,6 +336,8 @@ func TestWorkflows_RunTheMakefileTargets(t *testing.T) {
 		".github/workflows/test-e2e.yml": {
 			"run: make test-e2e",
 			"sha256sum --check --strict",
+			// The suite installs the chart as well.
+			"uses: azure/setup-helm@",
 		},
 		".github/workflows/govulncheck.yml": {
 			"run: make govulncheck",

@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -103,6 +104,64 @@ var _ = Describe("Shipped manifests", func() {
 			total += len(objs)
 		}
 		Expect(total).To(BeNumerically(">=", 3), "expected the monitor, inline-credentials and library samples")
+	})
+
+	// The e2e suite and hack/integration-test.sh apply these to a cluster.
+	// Here every object of them is sent to an API server that refuses what
+	// kubectl would refuse, an unknown field included, and the library is
+	// changed the way the suite changes it: a manifest that is wrong fails in
+	// seconds, without a cluster.
+	It("accepts the manifests of the e2e suite", func() {
+		strict := client.WithFieldValidation(k8sClient, metav1.FieldValidationStrict)
+		objectsOf := func(name string) []*unstructured.Unstructured {
+			GinkgoHelper()
+			file := filepath.Join(root, "test", "e2e", "testdata", name)
+			data, err := os.ReadFile(file)
+			Expect(err).NotTo(HaveOccurred())
+			var out []*unstructured.Unstructured
+			for _, doc := range yamlDocSeparator.Split(string(data), -1) {
+				obj := map[string]any{}
+				Expect(yaml.Unmarshal([]byte(doc), &obj)).To(Succeed(), "parse a document of %s", file)
+				if len(obj) == 0 {
+					continue // comments only
+				}
+				u := &unstructured.Unstructured{Object: obj}
+				// The suite's namespaces are the manifests' own; here each
+				// spec has one.
+				Expect(u.GetNamespace()).To(BeElementOf("e2e-database", "e2e-monitors"), "%s of %s", u.GetKind(), file)
+				u.SetNamespace(ns)
+				out = append(out, u)
+			}
+			return out
+		}
+
+		kinds := map[string]int{}
+		for _, name := range []string{"database.yaml", "library.yaml", "monitor.yaml"} {
+			for _, obj := range objectsOf(name) {
+				Expect(strict.Create(context.TODO(), obj)).To(Succeed(),
+					"%s %q of %s must be accepted by the API server", obj.GetKind(), obj.GetName(), name)
+				DeferCleanup(func() { _ = k8sClient.Delete(context.TODO(), obj) })
+				kinds[obj.GetKind()]++
+			}
+		}
+		Expect(kinds).To(Equal(map[string]int{
+			"Deployment": 1, "Service": 1, "Secret": 1, "PgpilotMonitor": 1, "PgpilotMetricLibrary": 1,
+		}))
+
+		// The second library file is applied over the first.
+		changed := objectsOf("library-with-users.yaml")
+		Expect(changed).To(HaveLen(1))
+		stored := &unstructured.Unstructured{}
+		stored.SetGroupVersionKind(changed[0].GroupVersionKind())
+		Expect(k8sClient.Get(context.TODO(), client.ObjectKeyFromObject(changed[0]), stored)).To(Succeed(),
+			"library-with-users.yaml changes the library of library.yaml: same name, same namespace")
+		changed[0].SetResourceVersion(stored.GetResourceVersion())
+		Expect(strict.Update(context.TODO(), changed[0])).To(Succeed(), "the changed library must be accepted")
+
+		// Every file was looked at.
+		files, err := filepath.Glob(filepath.Join(root, "test", "e2e", "testdata", "*.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(files).To(HaveLen(4), "a manifest of the e2e suite that this spec does not create")
 	})
 
 	// Complete manifests in the documentation are copied by users as they
