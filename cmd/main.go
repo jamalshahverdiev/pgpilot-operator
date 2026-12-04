@@ -64,6 +64,7 @@ type commandLine struct {
 	credentialsRecheck    time.Duration
 	migrateStoredImageTag bool
 	collectorRunAsUser    string
+	inlineCredentials     bool
 	// allowedImageRepositories is a list separated by commas.
 	allowedImageRepositories string
 }
@@ -90,6 +91,8 @@ func controllerOptionsFor(
 		KeepStoredImageTag:    !flags.migrateStoredImageTag,
 		CollectorRunAsUser:    collectorUser,
 		ImagePolicy:           imagePolicy,
+
+		InlineCredentialsDisabled: !flags.inlineCredentials,
 	}
 	return options, options.Validate()
 }
@@ -116,6 +119,7 @@ func main() {
 	var migrateStoredImageTag bool
 	var collectorRunAsUser string
 	var allowedImageRepositories string
+	var inlineCredentials bool
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -145,6 +149,12 @@ func main() {
 			"(registry.example.com/mirror/). Empty allows every image. Every tag of the operator's default "+
 			"repository is always allowed. A collector that names an image that is not allowed is removed "+
 			"where its monitor is not reconciled to the end.")
+	flag.BoolVar(&inlineCredentials, "inline-credentials", true,
+		"Hand the inline username and password of a monitor to its collector through a Secret the operator "+
+			"generates, which takes a role that may create, patch and delete Secrets. Set to false for an "+
+			"operator that writes no Secret, and whose role needs get on Secrets alone: a monitor with inline "+
+			"credentials then reports InlineCredentialsDisabled and is not rolled out, and a Secret generated "+
+			"earlier is left to be removed with its monitor.")
 	flag.BoolVar(&migrateStoredImageTag, "migrate-stored-image-tag", true,
 		"Remove, once at start, the pgwatch image tag that operator releases up to v1.0.2 wrote into the spec "+
 			"of the monitors they reconciled, so that those monitors run the pgwatch release of this operator. "+
@@ -254,6 +264,7 @@ func main() {
 		credentialsRecheck:    credentialsRecheck,
 		migrateStoredImageTag: migrateStoredImageTag,
 		collectorRunAsUser:    collectorRunAsUser,
+		inlineCredentials:     inlineCredentials,
 
 		allowedImageRepositories: allowedImageRepositories,
 	}, serviceMonitorEnabled, dc)
@@ -265,6 +276,10 @@ func main() {
 		"runAsUser", controllerOptions.CollectorRunAsUser.String(), "collector-run-as-user", collectorRunAsUser)
 	setupLog.Info("images the collectors may run, besides the default",
 		"repositories", controllerOptions.ImagePolicy.String())
+	if controllerOptions.InlineCredentialsDisabled {
+		setupLog.Info("the operator writes no Secrets: monitors with an inline username and password are " +
+			"not rolled out and report InlineCredentialsDisabled")
+	}
 
 	mgr, err := ctrl.NewManager(restConfig, controller.ManagerOptions(ctrl.Options{
 		Scheme:                 scheme,

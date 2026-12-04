@@ -135,6 +135,13 @@ type PgpilotMonitorReconciler struct {
 	// CollectorUser.RunAsUserIn.
 	CollectorRunAsUser CollectorUser
 
+	// InlineCredentialsDisabled makes the operator one that writes no
+	// Secret: it creates and changes none for a monitor with inline
+	// credentials, which is reported as InlineCredentialsDisabled instead,
+	// and deletes none that it generated earlier. Its role then needs
+	// nothing but get on Secrets.
+	InlineCredentialsDisabled bool
+
 	// replaced holds, per monitor, the resourceVersion the operator's last
 	// status write replaced; see readIsStale.
 	replaced sync.Map
@@ -175,6 +182,8 @@ func (r *PgpilotMonitorReconciler) credentialsRetry() time.Duration {
 // verbs to a name pattern, so the role allows them for every Secret of the
 // cluster; what keeps the operator from other Secrets is its own code, which
 // never writes to an object the monitor does not control (see nameIsFree).
+// An operator started with --inline-credentials=false uses get alone, and its
+// role can do without the other three (InlineCredentialsDisabled).
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
@@ -402,7 +411,12 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 	//
 	// A removal that fails is the operator's to retry. It does not change
 	// what the monitor is: the collector runs, and the status says so.
-	if ready && !builder.HasInlineCredentials(monitor) {
+	//
+	// An operator that is not to write Secrets does not delete one either,
+	// and does not look for it: its role need not let it. A Secret generated
+	// before the operator was set up that way is the monitor's, and goes
+	// with it.
+	if ready && !builder.HasInlineCredentials(monitor) && !r.InlineCredentialsDisabled {
 		if stop := r.remove(ctx, monitor, builder.BuildCredentialsSecret(monitor), removal{
 			event: eventCredentialsSecretRemoved,
 			why:   "the monitor no longer has inline credentials, and no pod reads it any more",
@@ -892,7 +906,9 @@ type credentials struct {
 // For inline credentials it does more than check: it writes the Secret the
 // pod reads them from (builder.BuildCredentialsSecret), and ends like any
 // other apply when that cannot be written: NameConflict for a Secret of that
-// name that is not the monitor's, ApplyRejected or ApplyFailed otherwise.
+// name that is not the monitor's, ApplyRejected or ApplyFailed otherwise. An
+// operator that is not to write Secrets reports InlineCredentialsDisabled
+// instead, and writes nothing.
 func (r *PgpilotMonitorReconciler) resolveCredentials(
 	ctx context.Context,
 	status *monitorStatus,
@@ -910,6 +926,17 @@ func (r *PgpilotMonitorReconciler) resolveCredentials(
 
 	switch {
 	case builder.HasInlineCredentials(monitor):
+		if r.InlineCredentialsDisabled {
+			stop := unavailable(reasonInlineCredentialsDisabled, "spec.database has an inline username and "+
+				"password, and this operator is set up not to write Secrets (--inline-credentials=false), which "+
+				"it would have to do to hand them to the collector. Put them into a Secret of the monitor's "+
+				"namespace and name it in spec.database.credentialsSecret, and take them out of the spec. "+
+				"Nothing is changed for this monitor until then")
+			// How the operator is set up does not change while it runs,
+			// and a change of the spec starts a new reconcile.
+			stop.requeueAfter = 0
+			return credentials{}, stop
+		}
 		// The pod does not get them as plain values: see
 		// builder.BuildCredentialsSecret. What the apply returns is the
 		// Secret as stored, and its version moves when its content does.
@@ -946,10 +973,18 @@ func (r *PgpilotMonitorReconciler) resolveCredentials(
 		// that is gone. A Secret of that name that is not the monitor's is
 		// the user's, and as good as any other.
 		if ref.Name == builder.CredentialsSecretName(monitor.Name) && metav1.IsControlledBy(&secret, monitor) {
+			// An operator that writes no Secrets leaves it where it is,
+			// for as long as it is set up that way; and inline credentials
+			// are no way out under it.
+			removed, wayOut := "removes once a monitor has none", "copy it under another name and name that, "+
+				"or keep the inline credentials"
+			if r.InlineCredentialsDisabled {
+				removed = "would remove from a monitor without them as soon as it may write Secrets again"
+				wayOut = "copy it under another name and name that"
+			}
 			stop := unavailable(reasonGeneratedSecretReferenced, fmt.Sprintf(
-				"Secret %q is the one the operator generates from inline credentials, and removes once a "+
-					"monitor has none. It cannot be the monitor's credentialsSecret: copy it under another name "+
-					"and name that, or keep the inline credentials. Nothing is changed until then", ref.Name))
+				"Secret %q is the one the operator generates from inline credentials, and %s. It cannot be "+
+					"the monitor's credentialsSecret: %s. Nothing is changed until then", ref.Name, removed, wayOut))
 			// A mistake in the spec: looking again does not change it.
 			stop.requeueAfter = 0
 			return credentials{}, stop

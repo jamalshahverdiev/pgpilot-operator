@@ -26,7 +26,8 @@ error):
 | `RolloutStuck` | The rollout made no progress for ten minutes and nothing more specific is known. Look at `kubectl describe deploy,rs,pod -l pgpilot.io/monitor=<name>` |
 | `SecretNotFound`, `SecretKeyMissing`, `SecretReadFailed`, `NoCredentials` | Credentials or certificates, see below. The message names the Secret; for a certificate also the field of the monitor that names it |
 | `InvalidCertificate` | A Secret named under `spec.database.tls` or `spec.sinks.grpc.tls` has its keys, and they do not hold what the collector can load, see below |
-| `GeneratedSecretReferenced` | `spec.database.credentialsSecret`, or a field that names a Secret with a certificate, names `pgpilot-<name>-credentials`, the Secret the operator generates from inline credentials and removes once a monitor has none. Create a Secret of your own under another name, with the same `username` and `password`, and name that; or keep the inline credentials. Nothing is changed for the monitor until then |
+| `GeneratedSecretReferenced` | `spec.database.credentialsSecret`, or a field that names a Secret with a certificate, names `pgpilot-<name>-credentials`, the Secret the operator generates from inline credentials and removes once a monitor has none. Create a Secret of your own under another name, with the same `username` and `password`, and name that; or keep the inline credentials, where the operator is not installed without them (`credentials.inline=false`). Nothing is changed for the monitor until then |
+| `InlineCredentialsDisabled` | The monitor has an inline `username` and `password`, and the operator is installed without the right to write Secrets (`credentials.inline=false` in the chart), see below |
 | `LibraryResolveFailed` | A referenced metric library is missing, see below |
 | `InvalidMetric` | A metric definition, of a library or of the monitor itself, was stored before a validation rule existed and breaks it, see below |
 | `InvalidPreset` | See [Monitor reports InvalidPreset](#monitor-reports-invalidpreset) |
@@ -169,6 +170,40 @@ CRD without CEL rules).
 
 Fix: set exactly one of the two credential sources per
 [CRD Reference](crd-reference.md#specdatabase).
+
+### InlineCredentialsDisabled
+
+The monitor carries its username and password in `spec.database`, and the
+operator is installed without the right to write Secrets:
+`credentials.inline=false` in the chart, or the `[NO-INLINE-CREDENTIALS]`
+patches of the kustomize install; the operator runs with
+`--inline-credentials=false`. It hands inline credentials to the collector
+through a Secret it generates, which it may not do here, so nothing is
+rolled out for the monitor. A collector the monitor had before keeps running
+as it was. The operator does not look again until the monitor is changed.
+
+Fix: put the credentials into a Secret of the monitor's namespace, and name
+it in place of them:
+
+```bash
+kubectl create secret generic <secret-name> -n <namespace> \
+  --from-literal=username='<user>' --from-literal=password='<password>'
+kubectl patch pgpilotmonitor <name> -n <namespace> --type=json -p '[
+  {"op": "remove", "path": "/spec/database/username"},
+  {"op": "remove", "path": "/spec/database/password"},
+  {"op": "add", "path": "/spec/database/credentialsSecret", "value": {"name": "<secret-name>"}}]'
+```
+
+`<secret-name>` cannot be `pgpilot-<name>-credentials`, the Secret that was
+generated for the monitor if it was rolled out before
+(`GeneratedSecretReferenced`). That one stays behind, with the password in
+it, until the monitor is deleted: this operator deletes no Secret. Delete
+it yourself once the monitor is `Ready` with its new pod.
+
+Where inline credentials are what you want, a development cluster for
+example, install the operator with `credentials.inline=true`, the default;
+[security.md](security.md#an-operator-that-writes-no-secrets) says what
+that gives the operator.
 
 ### LibraryResolveFailed
 
@@ -806,6 +841,9 @@ Condition reasons on `CredentialsAvailable`:
   resource "secrets"`, or `cannot create`, in the message)
 - `GeneratedSecretReferenced` — `credentialsSecret`, or a certificate, names the Secret the
   operator generates; see the table at the top
+- `InlineCredentialsDisabled` — spec uses inline `username`/`password`, and the operator
+  is installed without the right to write Secrets, see
+  [InlineCredentialsDisabled](#inlinecredentialsdisabled)
 - `CredentialsFound` — the `credentialsSecret` exists and has a value under both keys
 - `SecretNotFound` — the referenced Secret is missing: the credentials Secret, or
   one a certificate is mounted from

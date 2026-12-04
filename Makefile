@@ -231,6 +231,7 @@ HELM_VALIDATE_SETS ?= - \
 	healthProbe.port=9440 \
 	log.level=debug,log.format=console \
 	credentials.recheckInterval=1m \
+	credentials.inline=false \
 	migrations.storedImageTag=false
 
 .PHONY: helm-validate

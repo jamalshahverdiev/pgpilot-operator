@@ -15,13 +15,21 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
-  # Secrets are read one at a time, by name; never listed or watched. The one
-  # Secret the operator writes is pgpilot-<monitor>-credentials, generated for
-  # a monitor with inline credentials; it never writes to a Secret that is
-  # not controlled by the monitor.
+  # Secrets are read one at a time, by name; never listed or watched.
+  {{- if include "pgpilot-operator.inlineCredentials" . }}
+  # The one Secret the operator writes is pgpilot-<monitor>-credentials,
+  # generated for a monitor with inline credentials; it never writes to a
+  # Secret that is not controlled by the monitor. credentials.inline=false
+  # takes the three verbs it needs for that away.
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create, delete, get, patch]
+  {{- else }}
+  # credentials.inline is false: the operator writes no Secret.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get]
+  {{- end }}
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [create, delete, get, list, patch, update, watch]

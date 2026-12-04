@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -71,6 +72,30 @@ func kustomizeBuild(
 	t *testing.T, edit func(read func(rel string) string, write func(rel, text string)),
 ) map[string]map[string]any {
 	t.Helper()
+	out, err := kustomizeBuildOutput(t, edit)
+	if err != nil {
+		t.Fatalf("kustomize build config/default: %v\n%s", err, out)
+	}
+	objects := map[string]map[string]any{}
+	for document := range strings.SplitSeq(string(out), "\n---\n") {
+		var object map[string]any
+		if err := yaml.Unmarshal([]byte(document), &object); err != nil {
+			t.Fatalf("parse the build: %v\n%s", err, document)
+		}
+		kind, _ := object["kind"].(string)
+		metadata, _ := object["metadata"].(map[string]any)
+		name, _ := metadata["name"].(string)
+		objects[kind+"/"+name] = object
+	}
+	return objects
+}
+
+// kustomizeBuildOutput is kustomizeBuild for a build that may fail: it
+// returns what kustomize printed, and whether it refused.
+func kustomizeBuildOutput(
+	t *testing.T, edit func(read func(rel string) string, write func(rel, text string)),
+) ([]byte, error) {
+	t.Helper()
 	dir := t.TempDir()
 	copyDir(t, filepath.Join(repoRoot, "config"), filepath.Join(dir, "config"))
 	read := func(rel string) string {
@@ -88,22 +113,7 @@ func kustomizeBuild(
 	if edit != nil {
 		edit(read, write)
 	}
-	out, err := exec.Command(kustomizeBinary(t), "build", filepath.Join(dir, "config", "default")).CombinedOutput()
-	if err != nil {
-		t.Fatalf("kustomize build config/default: %v\n%s", err, out)
-	}
-	objects := map[string]map[string]any{}
-	for document := range strings.SplitSeq(string(out), "\n---\n") {
-		var object map[string]any
-		if err := yaml.Unmarshal([]byte(document), &object); err != nil {
-			t.Fatalf("parse the build: %v\n%s", err, document)
-		}
-		kind, _ := object["kind"].(string)
-		metadata, _ := object["metadata"].(map[string]any)
-		name, _ := metadata["name"].(string)
-		objects[kind+"/"+name] = object
-	}
-	return objects
+	return exec.Command(kustomizeBinary(t), "build", filepath.Join(dir, "config", "default")).CombinedOutput()
 }
 
 // at follows keys and list indexes down an object.
@@ -268,6 +278,99 @@ func TestKustomize_PrometheusSwitchScrapesTheMetricsService(t *testing.T) {
 	if at(t, tls, "ca", "secret", "name") != secret {
 		t.Errorf("the scrape takes the authority from the Secret %v, and the certificate is in %v",
 			at(t, tls, "ca", "secret", "name"), secret)
+	}
+}
+
+// noInlineCredentials does what the [NO-INLINE-CREDENTIALS] comment says.
+func noInlineCredentials(t *testing.T, text string) string {
+	t.Helper()
+	if !strings.Contains(text, "uncomment the following seven lines.") {
+		t.Fatal("the [NO-INLINE-CREDENTIALS] comment no longer says how many lines to uncomment")
+	}
+	before := strings.Count(text, "\n#")
+	text = uncomment(t, text, "#- path: manager_no_inline_credentials_patch.yaml", "# [CERTMANAGER] The replacements")
+	if got := before - strings.Count(text, "\n#"); got != 7 {
+		t.Fatalf("the switch is %d lines, and its comment says seven", got)
+	}
+	return text
+}
+
+// With the [NO-INLINE-CREDENTIALS] patches on, the operator is told to write
+// no Secret and its role cannot: the two go together, as in the chart
+// (credentials.inline), and nothing else of the install changes.
+func TestKustomize_NoInlineCredentialsSwitchTakesTheSecretWritesAway(t *testing.T) {
+	const (
+		role       = "ClusterRole/pgpilot-operator-manager-role"
+		deployment = "Deployment/pgpilot-operator-controller-manager"
+	)
+	defaults := kustomizeBuild(t, nil)
+	objects := kustomizeBuild(t, func(read func(string) string, write func(string, string)) {
+		write(defaultKustomization, noInlineCredentials(t, read(defaultKustomization)))
+	})
+
+	// The role: the rule for Secrets is left with get, the others are as
+	// they were.
+	was, _ := at(t, defaults[role], "rules").([]any)
+	is, _ := at(t, objects[role], "rules").([]any)
+	if len(was) == 0 || len(is) != len(was) {
+		t.Fatalf("the role has %d rules, by default %d", len(is), len(was))
+	}
+	onSecrets := 0
+	for i := range was {
+		resources, _ := at(t, was[i], "resources").([]any)
+		if !slices.Contains(resources, any("secrets")) {
+			if !reflect.DeepEqual(is[i], was[i]) {
+				t.Errorf("the rule for %v changed: %v", resources, is[i])
+			}
+			continue
+		}
+		onSecrets++
+		if verbs, _ := at(t, was[i], "verbs").([]any); !slices.Equal(verbs, []any{"create", "delete", "get", "patch"}) {
+			t.Errorf("by default the role has %v on Secrets", verbs)
+		}
+		if verbs, _ := at(t, is[i], "verbs").([]any); !slices.Equal(verbs, []any{"get"}) || len(resources) != 1 {
+			t.Errorf("with the switch the role has %v on %v, want get on Secrets alone", verbs, resources)
+		}
+	}
+	if onSecrets != 1 {
+		t.Errorf("%d rules of the role name Secrets", onSecrets)
+	}
+
+	// The operator: one more argument.
+	wasArgs, _ := at(t, defaults[deployment], "spec", "template", "spec", "containers", 0, "args").([]any)
+	args, _ := at(t, objects[deployment], "spec", "template", "spec", "containers", 0, "args").([]any)
+	if !slices.Equal(args, append(slices.Clone(wasArgs), "--inline-credentials=false")) {
+		t.Errorf("the manager runs with %v, by default with %v", args, wasArgs)
+	}
+	if !strings.Contains(readRepoFile(t, "cmd/main.go"), `"inline-credentials", true,`) {
+		t.Error("cmd/main.go has no flag --inline-credentials that is on by default")
+	}
+
+	// Nothing else.
+	if len(objects) != len(defaults) {
+		t.Errorf("the build has %d objects, by default %d", len(objects), len(defaults))
+	}
+	for name, object := range defaults {
+		if name != role && name != deployment && !reflect.DeepEqual(objects[name], object) {
+			t.Errorf("%s changed with the switch", name)
+		}
+	}
+
+	// The patch finds the rule by its place in a file that is generated.
+	// When the place moves, the build fails; it does not take the verbs of
+	// another resource away.
+	out, err := kustomizeBuildOutput(t, func(read func(string) string, write func(string, string)) {
+		write(defaultKustomization, noInlineCredentials(t, read(defaultKustomization)))
+		const generated = "config/rbac/role.yaml"
+		moved := strings.Replace(read(generated), "rules:\n",
+			"rules:\n- apiGroups:\n  - \"\"\n  resources:\n  - namespaces\n  verbs:\n  - get\n", 1)
+		if moved == read(generated) {
+			t.Fatal("config/rbac/role.yaml has no rules")
+		}
+		write(generated, moved)
+	})
+	if err == nil {
+		t.Errorf("the build went through with the rule for Secrets in another place:\n%.300s", out)
 	}
 }
 

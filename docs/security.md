@@ -185,7 +185,8 @@ them (TokenReviews and SubjectAccessReviews). In every namespace it may:
   them. It reads the Secret a monitor names, to check that the keys are
   there and, for certificates, that they hold one; it does not copy, log or
   report the values. It writes one kind of Secret: the one it generates for
-  a monitor with inline credentials;
+  a monitor with inline credentials, and none where it is installed without
+  those three verbs ([below](#an-operator-that-writes-no-secrets));
 - read Pods, to report why a collector is not running;
 - record Events.
 
@@ -199,6 +200,58 @@ its ServiceAccount token, has the operator's rights.
 
 The operator never connects to a database or to a receiver, and a collector
 never talks to the Kubernetes API.
+
+### An operator that writes no Secrets
+
+`create`, `patch` and `delete` on Secrets are there for one thing: the
+Secret the operator generates for a monitor that carries its username and
+password in its own spec. Where no monitor is to do that, the operator can
+be installed without them:
+
+- Helm: `credentials.inline=false`.
+- kustomize: the `[NO-INLINE-CREDENTIALS]` patches of
+  [`config/default/kustomization.yaml`](../config/default/kustomization.yaml).
+
+Either leaves `get` on Secrets in the operator's ClusterRole and nothing
+more, and starts the operator with `--inline-credentials=false`. The
+operator then creates, changes and deletes no Secret. A monitor with inline
+credentials reports `InlineCredentialsDisabled` and is not rolled out; a
+collector it had before keeps running, with the Secret that was generated
+for it then.
+
+Move such monitors to a Secret of their own (`spec.database.credentialsSecret`)
+before you turn inline credentials off: while the operator still may, it
+removes the generated Secret once the new pod is available. The role
+changes a moment before the operator pod is replaced; a monitor that still
+has inline credentials then can report `ApplyFailed` first, from the
+operator that is on its way out. The monitors to move:
+
+```bash
+kubectl get pgpilotmonitors -A -o json | jq -r '.items[]
+  | select(.spec.database.password != null)
+  | "\(.metadata.namespace)/\(.metadata.name)"'
+```
+
+A generated Secret that is still there afterwards stays until its monitor
+is deleted, or until you delete it. They are called
+`pgpilot-<monitor>-credentials`:
+
+```bash
+kubectl get secrets -A -l app.kubernetes.io/managed-by=pgpilot-operator
+```
+
+That lists every generated Secret, the ones in use included. One is yours
+to delete when its monitor no longer has inline credentials, which is when
+the first command does not print it, and is `Ready` with its new pod. The
+Secret of a monitor that still has them is what its collector reads: the
+pod does not start again without it, and this operator does not write it
+again.
+
+What this takes from a token of the operator's ServiceAccount is the power
+to overwrite and delete Secrets, and to have a token made for a
+ServiceAccount by creating a Secret for it. What it leaves is the rest of
+the list above: the token still reads every Secret whose name its holder
+can learn, and still runs workloads in every namespace.
 
 Further reading: [architecture.md](architecture.md#credentials-and-what-the-operator-reads)
 for how credentials reach the pod, and

@@ -96,6 +96,9 @@ const (
 	// The monitor names, as its own, the Secret the operator generates from
 	// inline credentials and removes when there are none.
 	reasonGeneratedSecretReferenced = "GeneratedSecretReferenced"
+	// The monitor has inline credentials, and the operator is set up not to
+	// write Secrets, which it would have to do to hand them to the pod.
+	reasonInlineCredentialsDisabled = "InlineCredentialsDisabled"
 )
 
 const (

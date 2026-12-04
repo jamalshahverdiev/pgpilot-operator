@@ -143,6 +143,7 @@ func TestHelmValidate_DefaultSetsCoverTheChartToggles(t *testing.T) {
 		"--set replicaCount=2",
 		"--set healthProbe.port=9440",
 		"--set log.level=debug,log.format=console",
+		"--set credentials.inline=false",
 		"--set migrations.storedImageTag=false",
 	} {
 		if !strings.Contains(all+"\n", toggle+"\n") {

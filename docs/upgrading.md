@@ -133,6 +133,13 @@ operator of this release under the old role cannot write the Secret of a
 monitor with inline credentials; an older operator under the new role
 cannot list Secrets and stops reconciling.
 
+The new role lets the operator create, patch and delete Secrets, for the
+one it generates from inline credentials. Where no monitor has any, the
+operator can be installed without those verbs: `credentials.inline=false`
+in the chart. [security.md](security.md#an-operator-that-writes-no-secrets)
+has the command that finds the monitors with inline credentials, and what
+to do with them first.
+
 ### With Helm
 
 Helm carries the values of the release into the upgrade. Look at them first:

@@ -66,8 +66,10 @@
   pgwatch at the Service; it changes the library and deletes the monitor;
   and it does all of it twice, with the operator installed by kustomize and
   by the Helm chart, where it also scrapes the operator's metrics with and
-  without the chart's `metrics-reader` role. The target needs `helm` next to
-  `kind`.
+  without the chart's `metrics-reader` role, and installs the chart once
+  more with `credentials.inline=false`, to see the operator at work under a
+  role that lets it read Secrets and nothing more. The target needs `helm`
+  next to `kind`.
 - **`make test-integration` (`hack/integration-test.sh`) is that check for an
   operator that is already installed.** It used to point a monitor at a host
   that does not exist and count conditions that are true without a database.
@@ -113,6 +115,9 @@
   (`nil pointer evaluating interface {}.recheckInterval`). Every value added
   since behaves as its default where it is missing.
 - New values `extraArgs`, `extraEnv`, `podAnnotations`, `podLabels`.
+- New value `credentials.inline`, and the `[NO-INLINE-CREDENTIALS]` patches
+  of the kustomize install, for an operator whose role cannot write Secrets:
+  see "Inline credentials" below.
 - kustomize: the `[CERTMANAGER]` and `[METRICS-WITH-CERTS]` switches of
   `config/default/kustomization.yaml` pointed at a directory that did not
   exist. `config/certmanager` is there now, with a self-signed issuer and the
@@ -336,6 +341,19 @@ Upgrade notes:
 - The collector's Deployment keeps no ReplicaSets of earlier revisions
   (`revisionHistoryLimit: 0`). Nothing rolls back to one, and they are where
   an inline password of an earlier release would stay.
+- **The operator can be installed without the right to write Secrets.**
+  Generating that Secret takes `create`, `patch` and `delete` on Secrets,
+  which RBAC cannot limit to a name. `credentials.inline=false` in the chart,
+  or the `[NO-INLINE-CREDENTIALS]` patches of
+  `config/default/kustomization.yaml`, leave the ClusterRole with `get` on
+  Secrets and start the operator with the new flag
+  `--inline-credentials=false`: it then creates, changes and deletes no
+  Secret. A monitor with inline credentials reports the new reason
+  `InlineCredentialsDisabled` and is not rolled out, and a Secret generated
+  earlier is left to go with its monitor. Inline credentials stay on by
+  default; see
+  [security.md](docs/security.md#an-operator-that-writes-no-secrets) for
+  what to do before turning them off.
 
 Upgrade notes:
 
@@ -348,7 +366,9 @@ Upgrade notes:
   or delete any Secret, or have a token made for any ServiceAccount. The
   operator itself uses them for the Secret it generates and for no other: a
   Secret of that name that is not the monitor's is left as it is, and the
-  monitor reports `NameConflict`. Upgrade the role together with the image,
+  monitor reports `NameConflict`. Where no monitor has inline credentials,
+  `credentials.inline=false` installs the operator without the three new
+  verbs. Upgrade the role together with the image,
   as `helm upgrade` does; a new operator under the old role reports
   `ApplyFailed` for every monitor with inline credentials and leaves their
   collectors as they are.

@@ -12,7 +12,7 @@ Kubernetes operator for declarative PostgreSQL monitoring via [pgwatch](https://
 - **Optional ServiceMonitor** — auto-generated when prometheus-operator CRD is detected; interval, labels and an off switch per monitor.
 - **TLS with your own certificates** — a certificate authority and a client certificate for the database, an authority for the gRPC receiver, each from a Secret. Checked before a pod is made; a renewed certificate (cert-manager) replaces the collector on its own.
 - **GitOps-first** — pgwatch runs in read-only file mode. The operator is the single source of truth.
-- **Hardened** — non-root, read-only root filesystem, drop all capabilities. The operator reads a Secret only by name (no list, no watch) and keeps only its own objects in memory. The one Secret it writes is the one it generates for a monitor with inline credentials; for that its ClusterRole allows `create`, `patch` and `delete` on Secrets, which Kubernetes cannot limit to a name (see [architecture.md](docs/architecture.md#credentials-and-what-the-operator-reads)).
+- **Hardened** — non-root, read-only root filesystem, drop all capabilities. The operator reads a Secret only by name (no list, no watch) and keeps only its own objects in memory. The one Secret it writes is the one it generates for a monitor with inline credentials; for that its ClusterRole allows `create`, `patch` and `delete` on Secrets, which Kubernetes cannot limit to a name (see [architecture.md](docs/architecture.md#credentials-and-what-the-operator-reads)); `credentials.inline=false` in the chart installs it without them, for clusters where every monitor names a Secret of its own.
 
 ## Quickstart
 

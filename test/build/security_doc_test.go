@@ -17,6 +17,10 @@ limitations under the License.
 package build
 
 import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -579,5 +583,166 @@ func TestNetworkPolicyExample_NamesThePeersOfTheCollectors(t *testing.T) {
 	metricsPort := schemaAt(t, schema, "spec", "sinks", "prometheus", "port")["default"]
 	if scraped := collectors.Spec.Ingress[0].Ports; len(scraped) != 1 || scraped[0].Port != metricsPort {
 		t.Errorf("the scrape rule allows the ports %v; collectors listen on %v by default", scraped, metricsPort)
+	}
+}
+
+// "An operator that writes no Secrets" names a value of the chart, a switch
+// of the kustomize install, a flag and a reason, and gives two commands. Each
+// is held here to the file it comes from.
+func TestSecurityDoc_SaysHowToInstallAnOperatorThatWritesNoSecrets(t *testing.T) {
+	const heading = "### An operator that writes no Secrets"
+	section := between(t, securityDoc(t), "\n"+heading+"\n", "\n## ")
+	spans := codeSpans(section)
+
+	var values struct {
+		Credentials map[string]any `json:"credentials"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, "charts/pgpilot-operator/values.yaml")), &values); err != nil {
+		t.Fatal(err)
+	}
+	if on, isBool := values.Credentials["inline"].(bool); !isBool || !on {
+		t.Errorf("the chart has no value credentials.inline that is true by default: %v", values.Credentials)
+	}
+	for said, where := range map[string]struct{ file, text string }{
+		"credentials.inline=false":   {"charts/pgpilot-operator/templates/_helpers.tpl", `"name" "credentials.inline"`},
+		"[NO-INLINE-CREDENTIALS]":    {"config/default/kustomization.yaml", "# [NO-INLINE-CREDENTIALS] "},
+		"--inline-credentials=false": {"cmd/main.go", `flag.BoolVar(&inlineCredentials, "inline-credentials", true,`},
+		"InlineCredentialsDisabled":  {"internal/controller/monitor_status.go", `= "InlineCredentialsDisabled"`},
+		"pgpilot-<monitor>-credentials": {
+			"internal/builder/credentials.go", `return ResourceName(monitorName) + "-credentials"`,
+		},
+		"spec.database.credentialsSecret": {"api/v1/pgpilotmonitor_types.go", `json:"credentialsSecret,omitempty"`},
+	} {
+		if !slices.Contains(spans, said) {
+			t.Errorf("the section no longer names %s", said)
+		}
+		if !strings.Contains(readRepoFile(t, where.file), where.text) {
+			t.Errorf("the section names %s, and %s no longer has %s", said, where.file, where.text)
+		}
+	}
+	// What the two installs do is what the chart and the patches do.
+	for file, text := range map[string]string{
+		"charts/pgpilot-operator/templates/deployment.yaml":       "- --inline-credentials=false",
+		"config/default/manager_no_inline_credentials_patch.yaml": "value: --inline-credentials=false",
+	} {
+		if !strings.Contains(readRepoFile(t, file), text) {
+			t.Errorf("%s no longer starts the operator with --inline-credentials=false", file)
+		}
+	}
+
+	// The Secrets that are left are found by a label they carry.
+	labels := readRepoFile(t, "internal/builder/labels.go")
+	selector := regexp.MustCompile(`kubectl get secrets -A -l (\S+)=(\S+)\n`).FindStringSubmatch(section)
+	if selector == nil {
+		t.Fatal("the section no longer lists the generated Secrets that are left")
+	}
+	if !strings.Contains(labels, `LabelAppManagedBy = "`+selector[1]+`"`) ||
+		!regexp.MustCompile(`\n\tManagedBy = "`+regexp.QuoteMeta(selector[2])+`"\n`).MatchString(labels) ||
+		!strings.Contains(labels, "LabelAppManagedBy: ManagedBy,") {
+		t.Errorf("the section selects the Secrets by %s=%s, which is not a label of the generated objects",
+			selector[1], selector[2])
+	}
+	if !strings.Contains(readRepoFile(t, "internal/builder/credentials.go"), "Labels:    SystemLabels(monitor.Name),") {
+		t.Error("the generated Secret no longer carries the labels of the generated objects")
+	}
+
+	// The other documents link here.
+	anchor := "security.md#" + strings.ReplaceAll(strings.ToLower(strings.TrimPrefix(heading, "### ")), " ", "-")
+	for _, file := range []string{
+		"docs/troubleshooting.md", "docs/architecture.md", "docs/upgrading.md", "CHANGELOG.md",
+	} {
+		if !strings.Contains(readRepoFile(t, file), anchor+")") {
+			t.Errorf("%s does not link to %s", file, anchor)
+		}
+	}
+	if !strings.Contains(securityDoc(t), "(#"+strings.TrimPrefix(anchor, "security.md#")+")") {
+		t.Error("\"What the operator may do\" no longer points to the section")
+	}
+	if !strings.Contains(readRepoFile(t, "charts/pgpilot-operator/values.yaml"),
+		`docs/security.md, "`+strings.TrimPrefix(heading, "### ")+`"`) {
+		t.Error("the comment of credentials.inline in values.yaml no longer names the section")
+	}
+
+	// The command that finds the monitors to move, run on monitors.
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("jq is required in CI but was not found: %v", err)
+		}
+		t.Skip("jq not found in PATH")
+	}
+	m := regexp.MustCompile(`(?s)kubectl get pgpilotmonitors -A -o json \| jq -r '(.*?)'\n`).FindStringSubmatch(section)
+	if m == nil {
+		t.Fatal("the section no longer has the command that finds the monitors with inline credentials")
+	}
+	const monitors = `{"items": [
+  {"metadata": {"namespace": "a", "name": "inline"}, "spec": {"database": {"username": "u", "password": "p"}}},
+  {"metadata": {"namespace": "a", "name": "by-secret"}, "spec": {"database": {"credentialsSecret": {"name": "s"}}}},
+  {"metadata": {"namespace": "b", "name": "both"},
+   "spec": {"database": {"username": "u", "password": "p", "credentialsSecret": {"name": "s"}}}},
+  {"metadata": {"namespace": "b", "name": "neither"}, "spec": {"database": {"host": "db"}}}
+]}`
+	cmd := exec.Command(jq, "-r", m[1])
+	cmd.Stdin = strings.NewReader(monitors)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("jq failed: %v\n%s", err, out)
+	}
+	if got := strings.Fields(string(out)); !slices.Equal(got, []string{"a/inline", "b/both"}) {
+		t.Errorf("the command finds %v, want the two monitors with a password in their spec", got)
+	}
+}
+
+// The fix that the troubleshooting page gives for InlineCredentialsDisabled
+// is a JSON patch: it has to parse, and to name fields the API has.
+func TestTroubleshooting_TheWayOutOfInlineCredentialsDisabledIsAPatchOfRealFields(t *testing.T) {
+	section := between(t, readRepoFile(t, "docs/troubleshooting.md"), "\n### InlineCredentialsDisabled\n", "\n### ")
+	m := regexp.MustCompile(`(?s)kubectl patch pgpilotmonitor <name> -n <namespace> --type=json -p '(.*?)'\n`).
+		FindStringSubmatch(section)
+	if m == nil {
+		t.Fatal("the section no longer gives the patch")
+	}
+	var patch []struct {
+		Op    string         `json:"op"`
+		Path  string         `json:"path"`
+		Value map[string]any `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(m[1]), &patch); err != nil {
+		t.Fatalf("the patch is not JSON: %v\n%s", err, m[1])
+	}
+	database := schemaAt(t, crdSchema(t, "config/crd/bases/pgpilot.io_pgpilotmonitors.yaml"), "spec", "database")
+	did := map[string]string{}
+	for _, operation := range patch {
+		field, inDatabase := strings.CutPrefix(operation.Path, "/spec/database/")
+		if !inDatabase {
+			t.Errorf("the patch touches %s", operation.Path)
+			continue
+		}
+		schemaAt(t, database, field) // fails for a field the API does not have
+		did[field] = operation.Op
+		if operation.Op == "add" {
+			for key := range operation.Value {
+				schemaAt(t, database, field, key)
+			}
+			if operation.Value["name"] != "<secret-name>" {
+				t.Errorf("the Secret the patch names is %v, and the command before it creates <secret-name>",
+					operation.Value["name"])
+			}
+		}
+	}
+	// The API takes inline credentials or a Secret, never both: one patch
+	// has to take the two out and put the other in.
+	want := map[string]string{"username": "remove", "password": "remove", "credentialsSecret": "add"}
+	if !reflect.DeepEqual(did, want) {
+		t.Errorf("the patch does %v, want %v", did, want)
+	}
+	if !strings.Contains(section, "kubectl create secret generic <secret-name> -n <namespace> \\\n"+
+		"  --from-literal=username='<user>' --from-literal=password='<password>'\n") {
+		t.Error("the section no longer creates the Secret under the keys the operator reads by default")
+	}
+	for _, said := range []string{"credentials.inline=false", "[NO-INLINE-CREDENTIALS]", "--inline-credentials=false"} {
+		if !slices.Contains(codeSpans(section), said) {
+			t.Errorf("the section no longer names %s", said)
+		}
 	}
 }

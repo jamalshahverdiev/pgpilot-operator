@@ -21,6 +21,9 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"strings"
 	"testing"
 	"time"
@@ -50,11 +53,13 @@ func TestControllerOptionsFor(t *testing.T) {
 		credentialsRecheck:    7 * time.Minute,
 		migrateStoredImageTag: false,
 		collectorRunAsUser:    "1001",
+		inlineCredentials:     false,
 	}, true, kubernetes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !options.ServiceMonitorEnabled || options.CredentialsRecheck != 7*time.Minute || !options.KeepStoredImageTag {
+	if !options.ServiceMonitorEnabled || options.CredentialsRecheck != 7*time.Minute || !options.KeepStoredImageTag ||
+		!options.InlineCredentialsDisabled {
 		t.Errorf("options %+v", options)
 	}
 	if uid := options.CollectorRunAsUser.RunAsUserIn("team"); uid == nil || *uid != 1001 {
@@ -62,12 +67,13 @@ func TestControllerOptionsFor(t *testing.T) {
 	}
 
 	// The defaults of the flags.
-	defaults := commandLine{migrateStoredImageTag: true, collectorRunAsUser: "auto"}
+	defaults := commandLine{migrateStoredImageTag: true, collectorRunAsUser: "auto", inlineCredentials: true}
 	options, err = controllerOptionsFor(defaults, false, kubernetes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if options.ServiceMonitorEnabled || options.CredentialsRecheck != 0 || options.KeepStoredImageTag {
+	if options.ServiceMonitorEnabled || options.CredentialsRecheck != 0 || options.KeepStoredImageTag ||
+		options.InlineCredentialsDisabled {
 		t.Errorf("options %+v", options)
 	}
 	if uid := options.CollectorRunAsUser.RunAsUserIn("team"); uid == nil || *uid != 65534 {
@@ -186,5 +192,131 @@ func TestLogOptions_FlagsChangeThem(t *testing.T) {
 	if quiet := logged(t, "--zap-log-level=error"); strings.Contains(quiet, "reconciled") ||
 		!strings.Contains(quiet, "apply failed") {
 		t.Errorf("--zap-log-level=error: want the error only:\n%s", quiet)
+	}
+}
+
+// commandLineInMain reads main.go: the fields of commandLine, and the body of
+// func main.
+func commandLineInMain(t *testing.T) (fields []string, body *ast.BlockStmt) {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				ts, isType := spec.(*ast.TypeSpec)
+				if !isType || ts.Name.Name != "commandLine" {
+					continue
+				}
+				for _, field := range ts.Type.(*ast.StructType).Fields.List {
+					for _, name := range field.Names {
+						fields = append(fields, name.Name)
+					}
+				}
+			}
+		case *ast.FuncDecl:
+			if d.Name.Name == "main" && d.Recv == nil {
+				body = d.Body
+			}
+		}
+	}
+	if len(fields) < 5 || body == nil {
+		t.Fatalf("main.go: commandLine has the fields %v, func main found: %v", fields, body != nil)
+	}
+	return fields, body
+}
+
+// flagVariables returns the variables that flags are bound to in body, with
+// the name of the flag: flag.XxxVar(&variable, "flag", ...).
+func flagVariables(body *ast.BlockStmt) map[string]string {
+	bound := map[string]string{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, isCall := n.(*ast.CallExpr)
+		if !isCall || len(call.Args) < 2 {
+			return true
+		}
+		sel, isSel := call.Fun.(*ast.SelectorExpr)
+		if !isSel || !strings.HasSuffix(sel.Sel.Name, "Var") {
+			return true
+		}
+		if pkg, isIdent := sel.X.(*ast.Ident); !isIdent || pkg.Name != "flag" {
+			return true
+		}
+		addr, isAddr := call.Args[0].(*ast.UnaryExpr)
+		name, isLit := call.Args[1].(*ast.BasicLit)
+		if isAddr && isLit {
+			if variable, isIdent := addr.X.(*ast.Ident); isIdent {
+				bound[variable.Name] = strings.Trim(name.Value, `"`)
+			}
+		}
+		return true
+	})
+	return bound
+}
+
+// commandLineLiteral returns what the one commandLine literal of body sets:
+// field -> variable.
+func commandLineLiteral(t *testing.T, body *ast.BlockStmt) map[string]string {
+	t.Helper()
+	set := map[string]string{}
+	literals := 0
+	ast.Inspect(body, func(n ast.Node) bool {
+		literal, isLiteral := n.(*ast.CompositeLit)
+		if !isLiteral {
+			return true
+		}
+		if typ, isIdent := literal.Type.(*ast.Ident); !isIdent || typ.Name != "commandLine" {
+			return true
+		}
+		literals++
+		for _, element := range literal.Elts {
+			pair, isPair := element.(*ast.KeyValueExpr)
+			if !isPair {
+				t.Errorf("main sets a field of commandLine by position")
+				continue
+			}
+			value, isIdent := pair.Value.(*ast.Ident)
+			if !isIdent {
+				t.Errorf("main sets commandLine.%s to something other than the variable of a flag", pair.Key)
+				continue
+			}
+			set[pair.Key.(*ast.Ident).Name] = value.Name
+		}
+		return true
+	})
+	if literals != 1 {
+		t.Fatalf("main builds %d commandLine literals, want the one it hands to controllerOptionsFor", literals)
+	}
+	return set
+}
+
+// main hands the flags the controllers go by to controllerOptionsFor in one
+// literal. A field left out of it is the zero value whatever the flag says:
+// for a flag that is on by default that is the opposite of the default. Every
+// field has to be set there, from the variable its own flag is bound to.
+func TestMain_HandsEveryFlagOfTheControllersOn(t *testing.T) {
+	fields, body := commandLineInMain(t)
+	bound, set := flagVariables(body), commandLineLiteral(t, body)
+	seen := map[string]string{}
+	for _, field := range fields {
+		variable, isSet := set[field]
+		switch {
+		case !isSet:
+			t.Errorf("main does not set commandLine.%s: the flag for it would change nothing", field)
+		case bound[variable] == "":
+			t.Errorf("main sets commandLine.%s from %s, which no flag is bound to", field, variable)
+		case seen[variable] != "":
+			t.Errorf("main sets commandLine.%s and commandLine.%s from the same flag, --%s",
+				field, seen[variable], bound[variable])
+		}
+		seen[variable] = field
+	}
+	if bound[set["inlineCredentials"]] != "inline-credentials" ||
+		bound[set["migrateStoredImageTag"]] != "migrate-stored-image-tag" {
+		t.Errorf("the two flags that are on by default arrive as %q and %q",
+			bound[set["inlineCredentials"]], bound[set["migrateStoredImageTag"]])
 	}
 }

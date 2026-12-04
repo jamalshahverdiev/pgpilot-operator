@@ -64,6 +64,9 @@ spec:
             {{- with dig "recheckInterval" "" (.Values.credentials | default dict) }}
             - --credentials-recheck-interval={{ . }}
             {{- end }}
+            {{- if not (include "pgpilot-operator.inlineCredentials" .) }}
+            - --inline-credentials=false
+            {{- end }}
             {{- $allowedRepositories := dig "allowedImageRepositories" (list) (.Values.collector | default dict) }}
             {{- if not (kindIs "slice" $allowedRepositories) }}
             {{- fail (printf "collector.allowedImageRepositories must be a list of repositories, got %v" $allowedRepositories) }}
@@ -135,6 +138,7 @@ spec:
                   "metrics-cert-name" "metrics.certSecretName, a Secret with the keys tls.crt and tls.key"
                   "metrics-cert-key" "metrics.certSecretName, a Secret with the keys tls.crt and tls.key"
                   "credentials-recheck-interval" "credentials.recheckInterval"
+                  "inline-credentials" "credentials.inline"
                   "allowed-image-repositories" "collector.allowedImageRepositories"
                   "collector-run-as-user" "collector.runAsUser"
                   "migrate-stored-image-tag" "migrations.storedImageTag"

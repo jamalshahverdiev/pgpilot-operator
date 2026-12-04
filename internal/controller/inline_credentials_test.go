@@ -496,16 +496,6 @@ func TestReconcile_AGeneratedSecretWrittenToBySomeoneElseIsTakenBack(t *testing.
 // One read of a Secret for each thing the operator has to know, and no more:
 // they are not cached, every one is a request to the API server.
 func TestReconcile_HowOftenSecretsAreRead(t *testing.T) {
-	secretReads := func(h *reconcileHarness) int {
-		count := 0
-		for _, kind := range h.read {
-			if kind == "Secret" {
-				count++
-			}
-		}
-		return count
-	}
-
 	t.Run("a monitor with a Secret of its own: that Secret, and a look for a generated one to remove", func(t *testing.T) {
 		h := newReconcileHarness(t, unitMonitor(), unitSecret(), runningPod("pgpilot-db-abc"))
 		h.deploymentStatus = rolledOut
@@ -515,6 +505,20 @@ func TestReconcile_HowOftenSecretsAreRead(t *testing.T) {
 			}
 		}
 		if got := secretReads(h); got != 2 {
+			t.Errorf("%d Secret reads in a reconcile of a healthy monitor: %v", got, h.read)
+		}
+	})
+
+	t.Run("the same under an operator that writes no Secrets: that Secret alone", func(t *testing.T) {
+		h := newReconcileHarness(t, unitMonitor(), unitSecret(), runningPod("pgpilot-db-abc"))
+		h.deploymentStatus = rolledOut
+		writesNoSecrets(h)
+		for range 2 {
+			if _, err := h.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := secretReads(h); got != 1 {
 			t.Errorf("%d Secret reads in a reconcile of a healthy monitor: %v", got, h.read)
 		}
 	})
@@ -531,4 +535,225 @@ func TestReconcile_HowOftenSecretsAreRead(t *testing.T) {
 			t.Errorf("%d Secret reads in a reconcile of a healthy monitor: %v", got, h.read)
 		}
 	})
+}
+
+// writesNoSecrets sets the operator of h up not to write Secrets, and gives
+// it the role that goes with that: one that lets it read a Secret and
+// refuses everything else.
+func writesNoSecrets(h *reconcileHarness) {
+	h.r.InlineCredentialsDisabled = true
+	refuse := func(verb string) func(client.Object) error {
+		return func(obj client.Object) error {
+			if _, isSecret := obj.(*corev1.Secret); isSecret {
+				return apierrors.NewForbidden(corev1.Resource("secrets"), obj.GetName(), errors.New("no "+verb+" on secrets"))
+			}
+			return nil
+		}
+	}
+	h.applyError, h.deleteError = refuse("patch"), refuse("delete")
+}
+
+func secretReads(h *reconcileHarness) int {
+	count := 0
+	for _, kind := range h.read {
+		if kind == "Secret" {
+			count++
+		}
+	}
+	return count
+}
+
+// The inline credentials of a monitor reach its pod through a Secret the
+// operator writes. An operator that is not to write Secrets says so, and
+// asks the API server for nothing its role would refuse.
+func TestReconcile_InlineCredentialsUnderAnOperatorThatWritesNoSecrets(t *testing.T) {
+	refused := func(t *testing.T, h *reconcileHarness) {
+		t.Helper()
+		result, err := h.reconcile()
+		// How the operator is set up does not change while it runs.
+		if err != nil || result != (ctrl.Result{}) {
+			t.Errorf("got %+v, %v", result, err)
+		}
+		if len(h.applied) != 0 || len(h.deleted) != 0 || secretReads(h) != 0 {
+			t.Errorf("applied %v, deleted %v, read %v", h.applied, h.deleted, h.read)
+		}
+		for _, condition := range []string{"Ready", "CredentialsAvailable"} {
+			h.expectCondition(condition, metav1.ConditionFalse, "InlineCredentialsDisabled",
+				"this operator is set up not to write Secrets (--inline-credentials=false)")
+			h.expectCondition(condition, metav1.ConditionFalse, "InlineCredentialsDisabled",
+				"name it in spec.database.credentialsSecret")
+		}
+	}
+
+	t.Run("a new monitor gets no Secret and no collector", func(t *testing.T) {
+		h := newReconcileHarness(t, inlineUnitMonitor("s3cret"))
+		writesNoSecrets(h)
+		refused(t, h)
+		if _, err := h.storedSecret(generatedSecret); !apierrors.IsNotFound(err) {
+			t.Errorf("a Secret was generated: %v", err)
+		}
+		var dep appsv1.Deployment
+		err := h.client.Get(context.Background(), types.NamespacedName{Namespace: "team", Name: "pgpilot-db"}, &dep)
+		if !apierrors.IsNotFound(err) {
+			t.Errorf("a collector was rolled out: %v", err)
+		}
+		var said []string
+		for _, e := range drain(h.recorder) {
+			if strings.HasPrefix(e, "Warning InlineCredentialsDisabled ") {
+				said = append(said, e)
+			}
+		}
+		if len(said) != 1 {
+			t.Errorf("events %q", said)
+		}
+		// The password is in the spec, and stays out of what is said.
+		told := strings.Join(said, "")
+		for _, condition := range h.monitor().Status.Conditions {
+			told += condition.Message
+		}
+		if strings.Contains(told, "s3cret") || strings.Contains(told, "alice") {
+			t.Errorf("the credentials are in the status or in an event: %s", told)
+		}
+
+		// Nothing is said twice, and nothing is written for it again.
+		writes := h.statusWrites
+		refused(t, h)
+		if h.statusWrites != writes || len(drain(h.recorder)) != 0 {
+			t.Errorf("%d more status writes for a monitor that did not change", h.statusWrites-writes)
+		}
+	})
+
+	// The operator was set up that way after the monitor had been rolled
+	// out: the collector that runs reads the Secret generated then.
+	t.Run("a monitor that was rolled out before keeps what it has", func(t *testing.T) {
+		h := newReconcileHarness(t, inlineUnitMonitor("s3cret"), runningPod("pgpilot-db-abc"))
+		h.deploymentStatus = rolledOut
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		h.expectCondition("Ready", metav1.ConditionTrue, "PodRunning", "")
+
+		writesNoSecrets(h)
+		refused(t, h)
+		secret, err := h.storedSecret(generatedSecret)
+		if err != nil || string(secret.Data["password"]) != "s3cret" {
+			t.Errorf("the generated Secret: %q, %v", secret.Data, err)
+		}
+		for _, env := range h.storedDeployment().Spec.Template.Spec.Containers[0].Env {
+			if env.ValueFrom.SecretKeyRef.Name != generatedSecret {
+				t.Errorf("env %s reads %s", env.Name, env.ValueFrom.SecretKeyRef.Name)
+			}
+		}
+
+		// A changed password is not written either.
+		stored := h.monitor()
+		stored.Spec.Database.Password = "another"
+		stored.Generation++
+		if err := h.client.Update(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, h)
+		if secret, err := h.storedSecret(generatedSecret); err != nil || string(secret.Data["password"]) != "s3cret" {
+			t.Errorf("the generated Secret after a change of the password: %q, %v", secret.Data, err)
+		}
+	})
+
+	// The way out the message names.
+	t.Run("the monitor is rolled out once it names a Secret of its own", func(t *testing.T) {
+		h := newReconcileHarness(t, inlineUnitMonitor("s3cret"), unitSecret(), runningPod("pgpilot-db-abc"))
+		h.deploymentStatus = rolledOut
+		writesNoSecrets(h)
+		refused(t, h)
+
+		toSecretRef(h, "db-creds")
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(h.applied, ","); got != "ConfigMap,Deployment,Service" {
+			t.Errorf("applied %q", got)
+		}
+		h.expectCondition("CredentialsAvailable", metav1.ConditionTrue, "CredentialsFound", "")
+		h.expectCondition("Ready", metav1.ConditionTrue, "PodRunning", "")
+	})
+
+	// The same monitor under an operator as it is by default, with a role
+	// that refuses: that is a failure, not a state of the monitor. What
+	// tells the two apart is the setting, not what the API server answers.
+	t.Run("without the setting a role that refuses is a failed apply", func(t *testing.T) {
+		h := newReconcileHarness(t, inlineUnitMonitor("s3cret"))
+		writesNoSecrets(h)
+		h.r.InlineCredentialsDisabled = false
+		if _, err := h.reconcile(); !apierrors.IsForbidden(err) {
+			t.Errorf("got %v", err)
+		}
+		h.expectCondition("Ready", metav1.ConditionFalse, "ApplyFailed", "")
+	})
+}
+
+// A monitor that turned from inline credentials to a Secret of its own has a
+// generated Secret left. An operator that writes no Secrets does not delete
+// it, and does not ask for it: the Secret is the monitor's and goes with it.
+func TestReconcile_AnOperatorThatWritesNoSecretsLeavesTheGeneratedOne(t *testing.T) {
+	h := switched(t, unitSecret())
+	writesNoSecrets(h)
+	h.deploymentStatus = rolledOut
+	for range 2 {
+		result, err := h.reconcile()
+		if err != nil || result.RequeueAfter == 0 {
+			t.Fatalf("got %+v, %v: the monitor is healthy, and its own Secret is looked at again", result, err)
+		}
+		h.expectCondition("Ready", metav1.ConditionTrue, "PodRunning", "")
+		if got := strings.Join(h.applied, ","); got != "ConfigMap,Deployment,Service" {
+			t.Errorf("applied %q", got)
+		}
+		// Counted before the test itself looks for the Secret.
+		if got := secretReads(h); got != 1 {
+			t.Errorf("%d Secret reads, want the one of the monitor's own Secret: %v", got, h.read)
+		}
+		stillThere(t, h)
+	}
+	for _, env := range h.storedDeployment().Spec.Template.Spec.Containers[0].Env {
+		if env.ValueFrom.SecretKeyRef.Name != "db-creds" {
+			t.Errorf("env %s still reads %s", env.Name, env.ValueFrom.SecretKeyRef.Name)
+		}
+	}
+
+	// It goes as soon as the operator may write Secrets again.
+	h.r.InlineCredentialsDisabled, h.applyError, h.deleteError = false, nil, nil
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(h.deleted, ","); got != "*v1.Secret pgpilot-db-credentials" {
+		t.Errorf("deleted %q", got)
+	}
+}
+
+// The generated Secret is no more the monitor's own under an operator that
+// writes none: that operator may be set up otherwise tomorrow, and would then
+// remove it.
+func TestReconcile_TheGeneratedSecretCannotBeTheMonitorsOwnEitherWay(t *testing.T) {
+	h := newReconcileHarness(t, inlineUnitMonitor("s3cret"), runningPod("pgpilot-db-abc"))
+	h.deploymentStatus = rolledOut
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	writesNoSecrets(h)
+	toSecretRef(h, generatedSecret)
+	if result, err := h.reconcile(); err != nil || result != (ctrl.Result{}) {
+		t.Errorf("got %+v, %v", result, err)
+	}
+	h.expectCondition("Ready", metav1.ConditionFalse, "GeneratedSecretReferenced",
+		"would remove from a monitor without them as soon as it may write Secrets again. It cannot be the "+
+			"monitor's credentialsSecret: copy it under another name and name that. Nothing is changed")
+	if len(h.applied) != 0 || len(h.deleted) != 0 {
+		t.Errorf("applied %v, deleted %v", h.applied, h.deleted)
+	}
+	// Inline credentials are what this operator refuses: the message does
+	// not send the user back to them.
+	for _, condition := range h.monitor().Status.Conditions {
+		if strings.Contains(condition.Message, "keep the inline credentials") ||
+			strings.Contains(condition.Message, "removes once") {
+			t.Errorf("%s: %s", condition.Type, condition.Message)
+		}
+	}
 }
