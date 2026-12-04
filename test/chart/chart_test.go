@@ -123,6 +123,17 @@ func requireHelm(t *testing.T) string {
 	if err == nil {
 		return path
 	}
+	// The helm a developer keeps next to the other tools of the repository.
+	for _, candidate := range []string{os.Getenv("HELM"), filepath.Join(repoRoot, "bin", "helm")} {
+		if candidate == "" {
+			continue
+		}
+		if abs, absErr := filepath.Abs(candidate); absErr == nil {
+			if found, lookErr := exec.LookPath(abs); lookErr == nil {
+				return found
+			}
+		}
+	}
 	if os.Getenv("CI") != "" {
 		t.Fatalf("helm is required in CI but was not found: %v", err)
 	}

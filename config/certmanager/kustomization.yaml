@@ -1,0 +1,12 @@
+# Certificates from cert-manager, for the metrics endpoint of the operator.
+# Not part of the default install: see the [CERTMANAGER] and
+# [METRICS-WITH-CERTS] sections of config/default/kustomization.yaml.
+#
+# The project has no webhooks, so there is no certificate-webhook.yaml here.
+# `kubebuilder create webhook` writes one; add it to the list below then.
+resources:
+- issuer.yaml
+- certificate-metrics.yaml
+
+configurations:
+- kustomizeconfig.yaml

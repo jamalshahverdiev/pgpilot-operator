@@ -29,6 +29,19 @@ pgwatch sets both, so they are there however the pod is scraped. (Its own
 `pgwatch_exporter_*` series carry neither. A metric of yours with a
 `tag_namespace` column has that column's value in `namespace` instead.)
 
+One series is an exception. Whenever pgwatch's check of the database fails
+(it checks every two minutes), it writes
+`pgwatch_instance_up{dbname="<monitor>"} 0` with the name of the monitor
+alone, without the namespace and without the monitor's `customTags`. Before
+the first connection that is the only series of the database. After a
+connection is lost it alternates with the fully labelled `0` that the
+`instance_up` metric of the preset writes, so one outage can show as two
+series; with the presets for managed services, which have no `instance_up`,
+it is the only one. An alert on `pgwatch_instance_up == 0` therefore cannot
+rely on those labels: take the namespace from the target (the generated
+ServiceMonitor puts it there, and so does the scrape configuration below) or
+alert per `dbname`.
+
 If your scrape configuration puts a `namespace` label on the target itself,
 Prometheus keeps the scraped one as `exported_namespace`. Where it only
 repeats the target's namespace it can be removed; this rule does that and
@@ -48,25 +61,63 @@ The generated ServiceMonitor carries the rule for its own.
 
 ## vmagent relabeling example
 
-If you use VictoriaMetrics vmagent with a `VMAgent` CR or scrape config:
+If you use VictoriaMetrics vmagent with a `VMAgent` CR or scrape config, or a
+Prometheus with a scrape configuration of your own:
 
 ```yaml
 scrape_configs:
   - job_name: pgpilot-monitors
+    # Keep the times pgwatch gives its samples (see "Sample timestamps"
+    # below). The default of Prometheus; vmagent ignores them unless told.
+    honor_timestamps: true
     kubernetes_sd_configs:
       - role: pod
     relabel_configs:
+      # Only the collectors of the operator, and of them the ones that ask
+      # to be scraped.
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+        action: keep
+        regex: pgpilot-monitor
       - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
         action: keep
         regex: "true"
-      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port]
+      # The address of the pod with the port of the annotation: one rule
+      # for an IPv4 address, one for an IPv6 address, which needs brackets.
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
         action: replace
         target_label: __address__
+        regex: (\d+);((([0-9]+?)(\.|$)){4})
+        replacement: $2:$1
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_port, __meta_kubernetes_pod_ip]
+        action: replace
+        target_label: __address__
+        regex: (\d+);(([A-Fa-f0-9]{1,4}::?){1,7}[A-Fa-f0-9]{1,4})
+        replacement: "[$2]:$1"
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        action: replace
+        target_label: __metrics_path__
         regex: (.+)
-        replacement: ${1}:$1
       - source_labels: [__meta_kubernetes_pod_label_pgpilot_io_monitor]
         target_label: monitor
+      # The namespace of the monitor on the target itself: the one label
+      # that is there when the collector cannot connect (see above).
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
 ```
+
+With the last rule every other series carries pgwatch's own label as
+`exported_namespace`; add the `metric_relabel_configs` rule shown above to
+the job, once for each namespace of your monitors, to remove it.
+
+Service discovery lists a pod once for each port its containers name, and
+the rules above give all of them the one address of the annotation; a
+collector names one port, so it is one target.
+
+The `/metrics` endpoint has no authentication, and with the larger presets
+it carries statement texts and client addresses. Limit who can reach it with
+a NetworkPolicy; see [security.md](security.md#what-a-collector-exposes).
+Whoever writes a monitor or a metric library also decides which series and
+labels reach your Prometheus.
 
 ## ServiceMonitor (prometheus-operator)
 
@@ -172,8 +223,10 @@ pgwatch does not run a metric's query when it is scraped. It runs it on the
 metric's own interval, keeps the result, and serves it at every scrape for ten
 minutes, each sample stamped with the time its query ran.
 
-Prometheus takes those timestamps over unless told otherwise, and so does the
-ServiceMonitor the operator generates. That is what makes `rate()` over a
+Prometheus takes those timestamps over unless told otherwise, and with it
+the ServiceMonitor the operator generates, which says nothing about them.
+vmagent does only with `honor_timestamps: true`, which the scrape
+configuration above sets. That is what makes `rate()` over a
 counter exact: a counter collected once a minute and scraped twice is still
 one sample per minute, at the moment it was read.
 
@@ -223,8 +276,9 @@ spec:
 
 A starter dashboard is provided at
 [`examples/grafana/pgpilot-overview.json`](../examples/grafana/pgpilot-overview.json).
-It has five row-groups driven by the labels the operator emits
-(`namespace`, `dbname`, `env`, `instance`, `table_name`, `query`, `locktype`):
+It has five row-groups. It selects by `namespace` and `dbname`, the two
+labels every series of a monitor carries, and shows what pgwatch's metrics
+add: `table_name`, `query`, `locktype`:
 
 - **Overview** — DB size, idle-in-transaction, xmin age, deadlocks
 - **Backends & Locks** — connection state over time, locks by type
@@ -238,6 +292,49 @@ kube-prometheus-stack in a separate namespace and imports the dashboard
 automatically. **That helper is dev-only — kube-prometheus-stack is not
 a pgpilot-operator dependency**, it's just a convenient way to run through
 the full operator → Prometheus → Grafana path during development.
+
+## The operator's own metrics
+
+The operator serves the metrics of its controllers (reconciles and their
+errors, queue length, the Go runtime) on port 8443 of its pod. They say
+nothing about your databases; they say whether the operator is working.
+
+With the Helm chart the endpoint is behind the Service
+`<full name>-metrics`, over HTTPS, and it asks the API server who is
+scraping: a scraper presents a ServiceAccount token, and that account needs
+the ClusterRole `<full name>-metrics-reader`, which the chart creates and
+binds to nobody. `<full name>` is the name of the release if that contains
+`pgpilot-operator`, as in the quickstart, and `<release name>-pgpilot-operator`
+otherwise:
+
+```bash
+kubectl create clusterrolebinding prometheus-pgpilot-metrics \
+  --clusterrole=pgpilot-operator-metrics-reader \
+  --serviceaccount=monitoring:prometheus-k8s
+```
+
+| Value | Default | |
+|-------|---------|---|
+| `metrics.enabled` | `true` | Serve the metrics, and create the Service |
+| `metrics.secure` | `true` | HTTPS and the check of the scraper. `false`: plain HTTP for every pod that can reach the port |
+| `metrics.certSecretName` | | A Secret with the keys `tls.crt` and `tls.key` for the endpoint, for example from cert-manager; the pod does not start without them. Empty: a self-signed certificate, new at every start |
+| `metrics.serviceMonitor.enabled` | `false` | A ServiceMonitor for the endpoint (needs prometheus-operator) |
+| `metrics.serviceMonitor.labels` | | The labels your Prometheus selects ServiceMonitors by |
+| `metrics.serviceMonitor.interval`, `scrapeTimeout` | | Empty: the defaults of your Prometheus |
+| `metrics.serviceMonitor.tlsConfig` | | How the scraper checks the certificate. Empty: it accepts any, which is all a self-signed one allows. With `certSecretName`, set `serverName` to `<full name>-metrics.<namespace>.svc` and `ca` to the authority |
+
+The kustomize install has the same pieces under other names: the Service
+`pgpilot-operator-controller-manager-metrics-service`, the ClusterRole
+`pgpilot-operator-metrics-reader`, and in `config/default/kustomization.yaml`
+the switches `[PROMETHEUS]` for a ServiceMonitor and `[CERTMANAGER]` with
+`[METRICS-WITH-CERTS]` for a certificate from cert-manager.
+
+The operator logs JSON at info level. `log.level` (`debug`, `info`, `error`)
+and `log.format` (`json`, `console`) of the chart change that; with kustomize
+or `make run`, the flags `--zap-log-level`, `--zap-encoder` and `--zap-devel`.
+Lines with the same message are thinned beyond 100 a second, to every
+hundredth: on a large install a burst of `Reconciler error` does not show
+every monitor. `log.level: "2"`, or `--zap-devel`, writes every line.
 
 ## Choosing a preset
 

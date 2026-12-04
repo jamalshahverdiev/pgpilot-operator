@@ -783,7 +783,7 @@
         "type": "prometheus",
         "uid": "${DS_PROMETHEUS}"
       },
-      "description": "Checkpoint activity. A healthy DB does mostly timed checkpoints; a growing requested rate indicates checkpoint pressure.",
+      "description": "Checkpoint activity. A healthy DB does mostly timed checkpoints; a growing requested rate indicates checkpoint pressure. Up to PostgreSQL 16 the figures come from pg_stat_bgwriter (metric bgwriter), from 17 on from pg_stat_checkpointer (metric checkpointer); both are in the exhaustive presets.",
       "fieldConfig": {
         "defaults": {
           "unit": "ops",
@@ -817,7 +817,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "rate(pgwatch_bgwriter_checkpoints_timed{namespace=~\"$namespace\", dbname=~\"$dbname\"}[5m])",
+          "expr": "rate(pgwatch_bgwriter_checkpoints_timed{namespace=~\"$namespace\", dbname=~\"$dbname\"}[5m]) or rate(pgwatch_checkpointer_num_timed{namespace=~\"$namespace\", dbname=~\"$dbname\"}[5m])",
           "legendFormat": "timed {{namespace}}/{{dbname}}",
           "refId": "A"
         },
@@ -826,7 +826,7 @@
             "type": "prometheus",
             "uid": "${DS_PROMETHEUS}"
           },
-          "expr": "rate(pgwatch_bgwriter_checkpoints_req{namespace=~\"$namespace\", dbname=~\"$dbname\"}[5m])",
+          "expr": "rate(pgwatch_bgwriter_checkpoints_req{namespace=~\"$namespace\", dbname=~\"$dbname\"}[5m]) or rate(pgwatch_checkpointer_num_requested{namespace=~\"$namespace\", dbname=~\"$dbname\"}[5m])",
           "legendFormat": "requested {{namespace}}/{{dbname}}",
           "refId": "B"
         }

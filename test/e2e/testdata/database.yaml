@@ -1,0 +1,57 @@
+# Used by the e2e suite (test/e2e/monitor_test.go) and by hack/integration-test.sh.
+# A PostgreSQL with the test database of hack/testdb/init/primary.sql, which
+# the ConfigMap testdb-init holds:
+#   kubectl create configmap testdb-init -n e2e-database \
+#     --from-file=primary.sql=hack/testdb/init/primary.sql
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: e2e-database
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          args:
+            - -c
+            - shared_preload_libraries=pg_stat_statements
+          env:
+            # A test value, as everything under hack/testdb: never reuse it.
+            - name: POSTGRES_PASSWORD
+              value: postgres
+          ports:
+            - containerPort: 5432
+          # Over TCP: while the image runs the init scripts its server
+          # listens on the socket only.
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+            periodSeconds: 2
+          volumeMounts:
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: init
+          configMap:
+            name: testdb-init
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: e2e-database
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

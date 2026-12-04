@@ -93,3 +93,101 @@ subjects:
     name: {{ include "pgpilot-operator.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
+
+{{- if and .Values.rbac.create (include "pgpilot-operator.metricsSecure" .) }}
+---
+# The metrics endpoint asks the API server who is scraping it (a TokenReview)
+# and whether they may (a SubjectAccessReview). Without this role every
+# scrape ends in "Authentication failed".
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "pgpilot-operator.fullname" . }}-metrics-auth
+  labels:
+    {{- include "pgpilot-operator.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
+  - apiGroups: [authorization.k8s.io]
+    resources: [subjectaccessreviews]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "pgpilot-operator.fullname" . }}-metrics-auth
+  labels:
+    {{- include "pgpilot-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "pgpilot-operator.fullname" . }}-metrics-auth
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "pgpilot-operator.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# What a scraper needs to read the metrics of the operator. Bound to nobody:
+# bind it to the ServiceAccount of your Prometheus.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "pgpilot-operator.fullname" . }}-metrics-reader
+  labels:
+    {{- include "pgpilot-operator.labels" . | nindent 4 }}
+rules:
+  - nonResourceURLs: [/metrics]
+    verbs: [get]
+{{- end }}
+
+{{- $helperRoles := dig "helperRoles" (dict) (.Values.rbac | default dict) }}
+{{- $helperRolesWanted := include "pgpilot-operator.switch" (dict "value" (dig "create" true $helperRoles) "name" "rbac.helperRoles.create") }}
+{{- $aggregateToEdit := include "pgpilot-operator.switch" (dict "value" (dig "aggregateToEdit" false $helperRoles) "name" "rbac.helperRoles.aggregateToEdit") }}
+{{- $aggregateToView := include "pgpilot-operator.switch" (dict "value" (dig "aggregateToView" false $helperRoles) "name" "rbac.helperRoles.aggregateToView") }}
+{{- if and .Values.rbac.create $helperRolesWanted }}
+---
+# For the people who write monitors. Bound to nobody by the chart. Write
+# access to PgpilotMonitors is as much as permission to create Deployments
+# and to read Secrets in the namespace (and, with prometheus-operator, to
+# have a ServiceMonitor created there), and write access to
+# PgpilotMetricLibraries is permission to run SQL in the databases of the
+# monitors that list them: see docs/security.md.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "pgpilot-operator.fullname" . }}-edit
+  labels:
+    {{- include "pgpilot-operator.labels" . | nindent 4 }}
+    {{- if $aggregateToEdit }}
+    rbac.authorization.k8s.io/aggregate-to-admin: "true"
+    rbac.authorization.k8s.io/aggregate-to-edit: "true"
+    {{- end }}
+rules:
+  - apiGroups: [pgpilot.io]
+    resources: [pgpilotmonitors, pgpilotmetriclibraries]
+    verbs: [create, delete, get, list, patch, update, watch]
+  - apiGroups: [pgpilot.io]
+    resources: [pgpilotmonitors/status, pgpilotmetriclibraries/status]
+    verbs: [get]
+---
+# For the people who read monitors. A monitor with inline credentials holds
+# its database password in the clear, and one with a gRPC sink may hold the
+# receiver's: whoever can read monitors can read those.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "pgpilot-operator.fullname" . }}-view
+  labels:
+    {{- include "pgpilot-operator.labels" . | nindent 4 }}
+    {{- if $aggregateToView }}
+    rbac.authorization.k8s.io/aggregate-to-view: "true"
+    {{- end }}
+rules:
+  - apiGroups: [pgpilot.io]
+    resources: [pgpilotmonitors, pgpilotmetriclibraries]
+    verbs: [get, list, watch]
+  - apiGroups: [pgpilot.io]
+    resources: [pgpilotmonitors/status, pgpilotmetriclibraries/status]
+    verbs: [get]
+{{- end }}

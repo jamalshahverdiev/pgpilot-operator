@@ -1,285 +1,180 @@
-# pgpilot-operator - AI Agent Guide
+# pgpilot-operator - Development Guide
 
-## Project Structure
+What a contributor, or a coding agent, has to know before changing this
+repository: where things are, what is generated, what has to be kept in step
+by hand, and how a change is checked.
 
-**Single-group layout (default):**
+pgpilot-operator turns a `PgpilotMonitor` into one pgwatch collector: a
+ConfigMap with pgwatch's configuration, a Deployment, a Service and, where the
+cluster has prometheus-operator, a ServiceMonitor. A `PgpilotMetricLibrary`
+holds metric definitions for the monitors of its namespace. There are no
+webhooks: what the API refuses, it refuses by the validation rules of the CRDs.
+
+## Layout
+
 ```
-cmd/main.go                    Manager entry (registers controllers/webhooks)
-api/<version>/*_types.go       CRD schemas (+kubebuilder markers)
-api/<version>/zz_generated.*   Auto-generated (DO NOT EDIT)
-internal/controller/*          Reconciliation logic
-internal/webhook/*             Validation/defaulting (if present)
-config/crd/bases/*             Generated CRDs (DO NOT EDIT)
-config/rbac/role.yaml          Generated RBAC (DO NOT EDIT)
-config/samples/*               Example CRs (edit these)
-Makefile                       Build/test/deploy commands
-PROJECT                        Kubebuilder metadata Auto-generated (DO NOT EDIT)
-```
-
-**Multi-group layout** (for projects with multiple API groups):
-```
-api/<group>/<version>/*_types.go       CRD schemas by group
-internal/controller/<group>/*          Controllers by group
-internal/webhook/<group>/<version>/*   Webhooks by group and version (if present)
-```
-
-Multi-group layout organizes APIs by group name (e.g., `batch`, `apps`). Check the `PROJECT` file for `multigroup: true`.
-
-**To convert to multi-group layout:**
-1. Run: `kubebuilder edit --multigroup=true`
-2. Move APIs: `mkdir -p api/<group> && mv api/<version> api/<group>/`
-3. Move controllers: `mkdir -p internal/controller/<group> && mv internal/controller/*.go internal/controller/<group>/`
-4. Move webhooks (if present): `mkdir -p internal/webhook/<group> && mv internal/webhook/<version> internal/webhook/<group>/`
-5. Update import paths in all files
-6. Fix `path` in `PROJECT` file for each resource
-7. Update test suite CRD paths (add one more `..` to relative paths)
-
-## Critical Rules
-
-### Never Edit These (Auto-Generated)
-- `config/crd/bases/*.yaml` - from `make manifests`
-- `config/rbac/role.yaml` - from `make manifests`
-- `config/webhook/manifests.yaml` - from `make manifests`
-- `**/zz_generated.*.go` - from `make generate`
-- `PROJECT` - from `kubebuilder [OPTIONS]`
-
-### Never Remove Scaffold Markers
-Do NOT delete `// +kubebuilder:scaffold:*` comments. CLI injects code at these markers.
-
-### Keep Project Structure
-Do not move files around. The CLI expects files in specific locations.
-
-### Always Use CLI Commands
-Always use `kubebuilder create api` and `kubebuilder create webhook` to scaffold. Do NOT create files manually.
-
-### E2E Tests Require an Isolated Kind Cluster
-The e2e tests are designed to validate the solution in an isolated environment (similar to GitHub Actions CI).
-Ensure you run them against a dedicated [Kind](https://kind.sigs.k8s.io/) cluster (not your “real” dev/prod cluster).
-
-## After Making Changes
-
-**After editing `*_types.go` or markers:**
-```
-make manifests  # Regenerate CRDs/RBAC from markers
-make generate   # Regenerate DeepCopy methods
+cmd/main.go                        flags, manager setup (cmd/main_test.go)
+api/v1/*_types.go                  the two CRDs: fields, validation markers, CEL rules
+api/v1/zz_generated.deepcopy.go    generated (make generate)
+internal/builder/                  renders the objects of a monitor; no cluster access
+internal/builder/pgwatchdata/      pgwatch's metric registry of one release, embedded
+internal/controller/               reconcilers, status, migrations for objects of older releases
+config/crd/bases/                  generated CRDs (make manifests)
+config/rbac/role.yaml              generated from the +kubebuilder:rbac markers
+config/default, config/manager,    kustomize install (make deploy, make build-installer)
+  config/certmanager, config/prometheus
+config/samples/                    examples; they name no namespace
+charts/pgpilot-operator/           the Helm chart, written by hand
+charts/pgpilot-operator/files/crds copy of config/crd/bases (make manifests keeps it)
+docs/                              user documentation
+examples/grafana/                  starter dashboard
+hack/testdb, hack/monitoring       a test rig for developers: databases, Prometheus and Grafana
+hack/integration-test.sh           smoke test of an installed operator (make test-integration)
+hack/release.sh                    writes and checks the version of a release (make release-prepare, release-check)
+.github/workflows/                 checks for pull requests and main; release.yml publishes for a pushed tag
+test/build                         tests of the Makefile, the workflows, the docs and the scripts
+test/chart                         tests of the Helm chart (render with helm)
+test/collector                     the generated configuration against a real pgwatch and PostgreSQL
+test/e2e                           the operator in a Kind cluster, installed by kustomize and by Helm
 ```
 
-**After editing `*.go` files:**
-```
-make lint-fix   # Auto-fix code style
-make test       # Run unit tests
-```
+## Never edit by hand
 
-## CLI Commands Cheat Sheet
+- `config/crd/bases/*.yaml`, `config/rbac/role.yaml` - `make manifests`
+- `charts/pgpilot-operator/files/crds/*.yaml` - `make manifests` copies them
+  (`make sync-chart-crds`)
+- `api/v1/zz_generated.deepcopy.go` - `make generate`
+- `internal/builder/pgwatchdata/*` - `make update-pgwatch-registry`
+- `PROJECT` - written by the kubebuilder CLI
 
-### Create API (your own types)
-```bash
-kubebuilder create api --group <group> --version <version> --kind <Kind>
-```
+Do not delete `// +kubebuilder:scaffold:*` comments, and keep the commented
+`[WEBHOOK]` / `[CERTMANAGER]` sections of `config/default/kustomization.yaml`:
+the kubebuilder CLI looks for them.
 
-### Deploy Image Plugin (scaffold to deploy/manage ANY container image)
+`dist/` is build output (`make build-installer`) and is not committed.
 
-Generate a controller that deploys and manages a container image (nginx, redis, memcached, your app, etc.):
+## Kept in step by hand
+
+The tests named here fail when one side is forgotten.
+
+| When you change | Also change | Held together by |
+|-----------------|-------------|------------------|
+| a `+kubebuilder:rbac` marker | `charts/pgpilot-operator/templates/rbac.yaml`, and "What the operator may do" in `docs/security.md` | `TestChartRBAC_MatchesGeneratedRole`, `TestSecurityDoc_SaysWhatTheOperatorRoleGrants` |
+| a field of a CRD | `docs/crd-reference.md`; `docs/security.md` if it names a Secret | `TestCRDReference_NamesEveryField`, `TestSecurityDoc_NamesEveryFieldThatReadsASecret` |
+| a reason of the `Ready` condition (`internal/controller/monitor_status.go`) | its row in the table of reasons of `docs/troubleshooting.md` | `TestReadyReasonsAreDocumented` |
+| a flag of the operator (`cmd/main.go`) | a value of the chart and the list of the chart's own flags in `templates/deployment.yaml`, or the list of free flags in the test | `TestChart_KnowsEveryFlagOfTheOperator` |
+| a value of the chart | read it in the template so that it may be missing (`dig`, `default`); add it to the cases of the upgrade test; `docs/` where it is named | `TestRender_ValuesOfThePublishedReleaseRenderAsTheDefaults`, `TestDocs_NameValuesTheChartHas` |
+| the manifests under `test/e2e/testdata` | nothing: the e2e suite and `hack/integration-test.sh` both apply them | `TestIntegrationScript_IsTheCheckOfTheE2ESuite` |
+| the pgwatch release | see below | builder and collector tests |
+| the version of the operator or of the chart | never by hand: `make release-prepare` writes it into every place (`docs/releasing.md`) | `TestVersions_ImageTagIsConsistent`, `TestRelease_TheTreeIsConsistentWithItsChangelog` |
+| a workflow | the checking workflows share rules (pinned actions, read-only token, time limits); `release.yml` has its own | `TestWorkflows_AreLeastPrivilegeAndBounded`, `TestReleaseWorkflow_PublishesOnlyWhatWasChecked` |
+
+## After a change
 
 ```bash
-# Example: deploying memcached
-kubebuilder create api --group example.com --version v1alpha1 --kind Memcached \
-  --image=memcached:alpine \
-  --plugins=deploy-image.go.kubebuilder.io/v1-alpha
+make manifests generate   # after editing api/v1/*_types.go or a kubebuilder marker
+make lint-fix             # formatting and lint (line length 120)
+make test                 # unit tests, the envtest suite, chart and build tests (about 4 minutes)
 ```
 
-Scaffolds good-practice code: reconciliation logic, status conditions, finalizers, RBAC. Use as a reference implementation.
-
-
-### Create Webhooks
-```bash
-# Validation + defaulting
-kubebuilder create webhook --group <group> --version <version> --kind <Kind> \
-  --defaulting --programmatic-validation
-
-# Conversion webhook (for multi-version APIs)
-kubebuilder create webhook --group <group> --version v1 --kind <Kind> \
-  --conversion --spoke v2
-```
-
-### Controller for Core Kubernetes Types
-```bash
-# Watch Pods
-kubebuilder create api --group core --version v1 --kind Pod \
-  --controller=true --resource=false
-
-# Watch Deployments
-kubebuilder create api --group apps --version v1 --kind Deployment \
-  --controller=true --resource=false
-```
-
-### Controller for External Types (e.g., from other operators)
-
-Watch resources from external APIs (cert-manager, Argo CD, Istio, etc.):
+Depending on what changed:
 
 ```bash
-# Example: watching cert-manager Certificate resources
-kubebuilder create api \
-  --group cert-manager --version v1 --kind Certificate \
-  --controller=true --resource=false \
-  --external-api-path=github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1 \
-  --external-api-domain=io \
-  --external-api-module=github.com/cert-manager/cert-manager
+make helm-validate        # the chart rendered with its toggles, validated against the API schemas
+make test-collector       # needs docker: real pgwatch and PostgreSQL, COLLECTOR_TEST_POSTGRES=postgres:18
+make test-e2e             # needs docker, kind and helm: creates a Kind cluster of its own and deletes it
 ```
 
-**Note:** Use `--external-api-module=<module>@<version>` only if you need a specific version. Otherwise, omit `@<version>` to use what's in go.mod.
+`make test-e2e` uses a kubeconfig of its own (`bin/e2e-kubeconfig`) and never
+reads or changes yours. `make install`, `make deploy` and
+`make test-integration` work on the current kubectl context: use them on a
+cluster that is meant for it.
 
-### Webhook for External Types
+## Rules of the code
+
+- **Validation is in the CRD.** Field markers and CEL rules
+  (`+kubebuilder:validation:XValidation`) in `api/v1`. A rule has a cost
+  budget and the CRD a size limit (`TestChartCRDs_FitAClientSideApply`);
+  a rule on an existing field has to hold for objects that are stored
+  already, or their owners cannot change them any more. What the CRD cannot
+  express is checked again in Go (`internal/builder/metric_validation.go`)
+  and reported in the status.
+- **`internal/builder` renders, `internal/controller` applies.** The builder
+  takes a monitor and returns objects; it reads nothing from the cluster.
+  The controller applies them with server-side apply (field manager
+  `pgpilot-operator`), and never writes to an object a monitor does not
+  control (`NameConflict`).
+- **One writer of the status.** `sync()` returns an outcome, `finish()`
+  writes the conditions and records an event when the reason changes. Every
+  `Ready` reason is a constant with a row in the table of reasons of
+  `docs/troubleshooting.md`.
+- **Secrets.** The operator reads a Secret by name, never lists or watches
+  Secrets, and keeps nothing of one in a status, an event or a log line.
+- **The cache is limited** to objects that carry the operator's labels; do
+  not read other objects through the cached client.
+- **Migrations** for objects that older releases left behind
+  (`finalizer_release.go`, `image_migration.go`) run at start and are tested
+  against stored objects of that release
+  (`internal/controller/testdata/crds-v1.0.2`).
+
+## Tests
+
+Ginkgo and Gomega for the envtest suite (`internal/controller/suite_test.go`
+starts a real API server; there is no kubelet and no garbage collector),
+plain `testing` elsewhere. A spec creates what it needs with `createForSpec`
+in a namespace of its own, so that nothing is left for the manager of the
+suite to reconcile. A change of behaviour comes with a test that fails
+without it; a test of a document or a script reads the real file.
+
+## A new pgwatch release
+
+1. `make update-pgwatch-registry PGWATCH_VERSION=x.y.z` replaces
+   `internal/builder/pgwatchdata/` (registry, licence, version, checksums).
+2. Set `PgwatchVersion` in `internal/builder/pgwatch_builtin.go`. No other
+   code names the version (the CRDs have no default for `spec.image.tag`),
+   but the docs and the tests do.
+3. `make test`: it lists every line of `docs/` that still names the old
+   release (`TestPgwatch_NothingPinsAnotherRelease`), the builder tests list
+   the presets by name and compare the preset tables of the docs with the
+   registry, and the image the tests of `internal/builder` and
+   `internal/controller` expect has to be changed with the version.
+4. `make test-collector` for PostgreSQL 14, 18 and 19 (CI runs all three).
+5. Read what changed for users between the two releases (series, presets,
+   defaults) and write it into `CHANGELOG.md`, `docs/observability.md` and
+   `docs/crd-reference.md`.
+
+The registry is redistributed under pgwatch's BSD-3-Clause licence, which is
+in `internal/builder/pgwatchdata/LICENSE`.
+
+## Changes and releases
+
+Every change that a user can notice gets an entry under `## Unreleased` in
+`CHANGELOG.md`, with an "Upgrade notes" part where an upgrade needs
+attention. A release turns that section into the section of a version; the
+steps, and what publishes the image and the chart, are in
+`docs/releasing.md`. Tagging and publishing are the maintainer's to do.
+
+## Scaffolding
+
+The project was created with kubebuilder (layout `go.kubebuilder.io/v4`,
+single group). A new kind is scaffolded with the CLI, not by copying files:
 
 ```bash
-# Example: validating external resources
-kubebuilder create webhook \
-  --group cert-manager --version v1 --kind Issuer \
-  --defaulting \
-  --external-api-path=github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1 \
-  --external-api-domain=io \
-  --external-api-module=github.com/cert-manager/cert-manager
+kubebuilder create api --group pgpilot --version v1 --kind <Kind>
 ```
 
-## Testing & Development
+## Samples
 
 ```bash
-make test              # Run unit tests (uses envtest: real K8s API + etcd)
-make run               # Run locally (uses current kubeconfig context)
-```
-
-Tests use **Ginkgo + Gomega** (BDD style). Check `suite_test.go` for setup.
-
-## Deployment Workflow
-
-```bash
-# 1. Regenerate manifests
-make manifests generate
-
-# 2. Build & deploy
-export IMG=<registry>/<project>:tag
-make docker-build docker-push IMG=$IMG  # Or: kind load docker-image $IMG --name <cluster>
-make deploy IMG=$IMG
-
-# 3. Test
-kubectl apply -k config/samples/
-
-# 4. Debug
-kubectl logs -n <project>-system deployment/<project>-controller-manager -c manager -f
-```
-
-### API Design
-
-**Key markers for** `api/<version>/*_types.go`:
-
-```go
-// +kubebuilder:object:root=true
-// +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Namespaced
-// +kubebuilder:printcolumn:name="Status",type=string,JSONPath=".status.conditions[?(@.type=='Ready')].status"
-
-// On fields:
-// +kubebuilder:validation:Required
-// +kubebuilder:validation:Minimum=1
-// +kubebuilder:validation:MaxLength=100
-// +kubebuilder:validation:Pattern="^[a-z]+$"
-// +kubebuilder:default="value"
-```
-
-- **Use** `metav1.Condition` for status (not custom string fields)
-- **Use predefined types**: `metav1.Time` instead of `string` for dates
-- **Follow K8s API conventions**: Standard field names (`spec`, `status`, `metadata`)
-
-### Controller Design
-
-**RBAC markers in** `internal/controller/*_controller.go`:
-
-```go
-// +kubebuilder:rbac:groups=mygroup.example.com,resources=mykinds,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=mygroup.example.com,resources=mykinds/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups=mygroup.example.com,resources=mykinds/finalizers,verbs=update
-// +kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
-// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
-```
-
-**Implementation rules:**
-- **Idempotent reconciliation**: Safe to run multiple times
-- **Re-fetch before updates**: `r.Get(ctx, req.NamespacedName, obj)` before `r.Update` to avoid conflicts
-- **Structured logging**: `log := log.FromContext(ctx); log.Info("msg", "key", val)`
-- **Owner references**: Enable automatic garbage collection (`SetControllerReference`)
-- **Watch secondary resources**: Use `.Owns()` or `.Watches()`, not just `RequeueAfter`
-- **Finalizers**: Clean up external resources (buckets, VMs, DNS entries)
-
-### Webhooks
-- **Create all types together**: `--defaulting --programmatic-validation --conversion`
-- **When`--force`is used**: Backup custom logic first, then restore after scaffolding
-- **For multi-version APIs**: Use hub-and-spoke pattern (`--conversion --spoke v2`)
-  - Hub version: Usually oldest stable version (v1)
-  - Spoke versions: Newer versions that convert to/from hub (v2, v3)
-  - Example: `--group crew --version v1 --kind Captain --conversion --spoke v2` (v1 is hub, v2 is spoke)
-
-### Learning from Examples
-
-The **deploy-image plugin** scaffolds a complete controller following good practices. Use it as a reference implementation:
-
-```bash
-kubebuilder create api --group example --version v1alpha1 --kind MyApp \
-  --image=<your-image> --plugins=deploy-image.go.kubebuilder.io/v1-alpha
-```
-
-Generated code includes: status conditions (`metav1.Condition`), finalizers, owner references, events, idempotent reconciliation.
-
-## Distribution Options
-
-### Option 1: YAML Bundle (Kustomize)
-
-```bash
-# Generate dist/install.yaml from Kustomize manifests
-make build-installer IMG=<registry>/<project>:tag
-```
-
-**Key points:**
-- The `dist/install.yaml` is generated from Kustomize manifests (CRDs, RBAC, Deployment)
-- Commit this file to your repository for easy distribution
-- Users only need `kubectl` to install (no additional tools required)
-
-**Example:** Users install with a single command:
-```bash
-kubectl apply -f https://raw.githubusercontent.com/<org>/<repo>/<tag>/dist/install.yaml
-```
-
-### Option 2: Helm Chart
-
-```bash
-kubebuilder edit --plugins=helm/v2-alpha  # One-time, generates dist/chart/
-# Users install: helm install my-release ./dist/chart/ --namespace <ns> --create-namespace
-```
-
-**Important:** If you add webhooks or modify manifests after initial chart generation:
-1. Backup any customizations in `dist/chart/values.yaml` and `dist/chart/manager/manager.yaml`
-2. Re-run: `kubebuilder edit --plugins=helm/v2-alpha --force`
-3. Manually restore your custom values from the backup
-
-### Publish Container Image
-
-```bash
-export IMG=<registry>/<project>:<version>
-make docker-build docker-push IMG=$IMG
+kubectl create namespace team-users
+kubectl create secret generic users-db-monitor-creds -n team-users \
+  --from-literal=username=pgwatch --from-literal=password='...'
+kubectl apply -k config/samples -n team-users
 ```
 
 ## References
 
-### Essential Reading
-- **Kubebuilder Book**: https://book.kubebuilder.io (comprehensive guide)
-- **controller-runtime FAQ**: https://github.com/kubernetes-sigs/controller-runtime/blob/main/FAQ.md (common patterns and questions)
-- **Good Practices**: https://book.kubebuilder.io/reference/good-practices.html (why reconciliation is idempotent, status conditions, etc.)
-
-### API Design & Implementation
-- **API Conventions**: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md
-- **Operator Pattern**: https://kubernetes.io/docs/concepts/extend-kubernetes/operator/
-- **Markers Reference**: https://book.kubebuilder.io/reference/markers.html
-
-### Tools & Libraries
-- **controller-runtime**: https://github.com/kubernetes-sigs/controller-runtime
-- **controller-tools**: https://github.com/kubernetes-sigs/controller-tools
-- **Kubebuilder Repo**: https://github.com/kubernetes-sigs/kubebuilder
+- Kubebuilder book: https://book.kubebuilder.io
+- API conventions: https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md
+- controller-runtime: https://github.com/kubernetes-sigs/controller-runtime
+- pgwatch: https://github.com/cybertec-postgresql/pgwatch

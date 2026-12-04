@@ -378,6 +378,8 @@ func stalePgwatchVersions(line, version string) []string {
 var mayNameOldReleases = map[string]bool{
 	"docs/troubleshooting.md": true,
 	"docs/crd-reference.md":   true,
+	// What a rollback goes back to.
+	"docs/upgrading.md": true,
 }
 
 // Docs, samples and scripts must not pin a pgwatch version: whatever they

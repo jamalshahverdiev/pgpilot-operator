@@ -9,8 +9,15 @@ generators, then wires PgpilotMonitor CRs pointing at them.
 > **All credentials in this directory are local test values only — never reuse
 > them anywhere real.**
 >
-> - `pgwatch / pgwatch_secret` — pgwatch monitoring user (init SQL + setup.sh)
-> - `postgres / postgres` — superuser (docker-compose.yaml)
+> - `pgwatch / pgwatch_secret` — pgwatch monitoring user (init SQL + setup.sh);
+>   it can read the statistics and the synthetic tables, and nothing else
+> - the superuser `postgres` has a password that `setup.sh` makes up for each
+>   rig and keeps in `hack/testdb/.env`, which git ignores
+>
+> The databases listen on `127.0.0.1` and on the address the cluster reaches
+> this machine by (`HOST_IP`), ports 15432 to 15434: whoever can reach that
+> address can log in as `pgwatch`. Do not leave the rig running on a network
+> you do not trust.
 >
 > These passwords are committed to the repository intentionally so contributors
 > can reproduce the test setup. They must **never** be used:
@@ -47,7 +54,11 @@ hack/testdb/setup.sh teardown
 
 `setup.sh` automatically picks up the host IP from interface `enp0s8` (or falls
 back to `hostname -I`). Override with `HOST_IP=x.y.z.w hack/testdb/setup.sh`
-when running on a differently-named interface.
+when running on a differently-named interface. It writes the address and the
+superuser's password to `hack/testdb/.env`, which `docker compose` reads by
+itself: the `docker compose -f hack/testdb/docker-compose.yaml ...` commands
+of [scenarios.md](scenarios.md) work once `setup.sh` has run, and stop with a
+message that says so before.
 
 ## Intentional problems to exercise monitoring signals
 
@@ -59,8 +70,10 @@ fleet:
 - **Unused indexes** — `idx_orders_note_unused`, `idx_users_email_unused`,
   `idx_payments_description_unused`, `idx_events_trace_id_unused` are never
   read by any query
-- **Bloat churn** — the workload scripts `UPDATE` and `DELETE` without
-  `VACUUM`, so `approx_bloat_percentage` and `n_dead_tup` accumulate
+- **Bloat churn** — the workload scripts `UPDATE` and `DELETE` all the time.
+  Autovacuum is on, so dead rows rise and are taken away again; for bloat
+  that stays, run the `stress-bloat` scenario, which turns autovacuum off
+  for the table
 - **Slow analytical queries** — the workload runs `GROUP BY` over the full
   payments/orders tables; visible in `stat_statements`
 

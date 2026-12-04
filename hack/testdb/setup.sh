@@ -10,26 +10,66 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 NS="pgpilot-test"
 HOST_IP="${HOST_IP:-$(ip -4 addr show enp0s8 2>/dev/null | grep -oP 'inet \K[^/]+' || hostname -I | awk '{print $1}')}"
 
-GREEN='\033[0;32m'; YELLOW='\033[1;33m'; NC='\033[0m'
+GREEN='\033[0;32m'; YELLOW='\033[1;33m'; RED='\033[0;31m'; NC='\033[0m'
 info() { echo -e "${YELLOW}[INFO]${NC} $*"; }
 ok()   { echo -e "${GREEN}[OK]${NC} $*"; }
+die()  { echo -e "${RED}[FAIL]${NC} $*" >&2; exit 1; }
+
+# What docker-compose.yaml needs is in .env next to it, which docker compose
+# reads by itself: the password of the superuser, made up once for each rig
+# (the databases keep the one they were initialised with), and the address
+# the cluster reaches this machine by. The two have names of the rig's own
+# there (TESTDB_...): docker compose takes a variable of the shell before
+# one of .env, and POSTGRES_PASSWORD is a name other things export.
+ENV_FILE="$SCRIPT_DIR/.env"
+COMPOSE=(docker compose -f "$SCRIPT_DIR/docker-compose.yaml")
 
 # ---------------------------------------------------------------------------
 teardown() {
     info "Tearing down..."
     kubectl delete namespace "$NS" --ignore-not-found --wait=false 2>/dev/null || true
-    docker compose -f "$SCRIPT_DIR/docker-compose.yaml" down -v 2>/dev/null || true
+    # The compose file refuses to be read without its two values; for
+    # taking things down any will do.
+    TESTDB_POSTGRES_PASSWORD=unused TESTDB_HOST_IP=127.0.0.2 \
+        "${COMPOSE[@]}" --profile stress down -v 2>/dev/null || true
+    rm -f "$ENV_FILE"
     ok "Cleanup complete"
     exit 0
 }
 
 [[ "${1:-}" == "teardown" ]] && teardown
 
+[[ -n "$HOST_IP" ]] || die "cannot tell the address of this machine: set HOST_IP to the one the cluster reaches it by"
+case "$HOST_IP" in
+    127.*) die "HOST_IP=${HOST_IP} is the loopback address: pods cannot reach the databases there. Set HOST_IP to the address the cluster reaches this machine by." ;;
+esac
+
+if [[ ! -f "$ENV_FILE" ]]; then
+    # Databases of a rig from before this file existed were initialised
+    # with another password, and keep it.
+    # (Listed into a variable first: with pipefail, a grep that stops at
+    # its first match can make the command before it count as failed.)
+    volumes="$(docker volume ls -q)"
+    if grep -qx 'testdb_pgdata-primary' <<< "$volumes"; then
+        die "the databases of an earlier setup are still there, with another superuser password: run 'hack/testdb/setup.sh teardown' once, then again"
+    fi
+    password="$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
+    password="${password:0:24}"
+    [[ "${#password}" -ge 16 ]] || die "could not make up a password"
+    ( umask 077; printf 'TESTDB_POSTGRES_PASSWORD=%s\nTESTDB_HOST_IP=%s\n' "$password" "$HOST_IP" > "$ENV_FILE" )
+    info "wrote ${ENV_FILE} with a superuser password of this rig's own"
+else
+    # The address can change between runs; the password must not.
+    password="$(sed -n 's/^TESTDB_POSTGRES_PASSWORD=//p' "$ENV_FILE")"
+    [[ -n "$password" ]] || die "${ENV_FILE} has no TESTDB_POSTGRES_PASSWORD: run 'hack/testdb/setup.sh teardown' and start again"
+    ( umask 077; printf 'TESTDB_POSTGRES_PASSWORD=%s\nTESTDB_HOST_IP=%s\n' "$password" "$HOST_IP" > "$ENV_FILE" )
+fi
+
 # ---------------------------------------------------------------------------
 # 1. Start PostgreSQL containers
 # ---------------------------------------------------------------------------
 info "Starting PostgreSQL containers..."
-docker compose -f "$SCRIPT_DIR/docker-compose.yaml" up -d --wait
+"${COMPOSE[@]}" up -d --wait
 ok "PostgreSQL primary (:15432), secondary (:15433), tertiary (:15434) are ready"
 
 # ---------------------------------------------------------------------------
@@ -89,7 +129,7 @@ spec:
       description: "Users seen within last 5 minutes"
       interval: 30s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  count(*) AS active
           FROM users
@@ -99,7 +139,7 @@ spec:
       description: "Orders stuck in pending for over 10 minutes"
       interval: 60s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  count(*) AS stuck,
                  coalesce(max(extract(epoch from now() - created_at))::int, 0) AS max_age_sec
@@ -122,7 +162,7 @@ spec:
       description: "Event counts by type in the last 5 minutes"
       interval: 30s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  event_type AS tag_event_type,
                  count(*) AS count
@@ -134,7 +174,7 @@ spec:
       description: "Reports stuck in pending/running over 5 minutes"
       interval: 60s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  count(*) FILTER (WHERE status = 'pending') AS pending,
                  count(*) FILTER (WHERE status = 'running') AS running,
@@ -166,6 +206,9 @@ spec:
   metrics:
     # Production-like combination: pgwatch's exhaustive preset for all standard
     # monitoring + a library of shared business metrics + an inline custom one.
+    # The exhaustive preset works here because the init SQL creates a stand-in for the
+    # helper its cpu_load metric needs; against a database of your own use
+    # exhaustive_no_python (see docs/observability.md, "Choosing a preset").
     # The operator merges our metrics with pgwatch's embedded built-in registry
     # so the preset resolves correctly alongside custom definitions.
     preset: exhaustive
@@ -176,7 +219,7 @@ spec:
         description: "Total number of rows in users table"
         interval: 60s
         sqls:
-          "13": |
+          "14": |
             SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                    count(*) AS rows
             FROM users
@@ -254,7 +297,7 @@ spec:
         description: "Total active tenants (inline custom metric)"
         interval: 60s
         sqls:
-          "13": |
+          "14": |
             SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                    count(*) AS tenants
             FROM tenants
@@ -275,10 +318,13 @@ EOF
 # ---------------------------------------------------------------------------
 # 4. Wait for monitors
 # ---------------------------------------------------------------------------
-info "Waiting for pgwatch pods to be ready..."
-kubectl wait --for=condition=Available deployment/pgpilot-primary-db -n "$NS" --timeout=90s
-kubectl wait --for=condition=Available deployment/pgpilot-secondary-db -n "$NS" --timeout=90s
-kubectl wait --for=condition=Available deployment/pgpilot-tertiary-db -n "$NS" --timeout=90s
+# On the monitors, not on their Deployments: the monitors exist as soon as
+# they are applied, the Deployments only once the operator has made them, and
+# `kubectl wait` gives up at once on an object that is not there. The first
+# run also pulls the pgwatch image.
+info "Waiting for the monitors to be Ready..."
+kubectl wait pgpilotmonitor/primary-db pgpilotmonitor/secondary-db pgpilotmonitor/tertiary-db \
+  -n "$NS" --for=condition=Ready --timeout=5m
 
 echo ""
 ok "Test environment ready!"
@@ -295,6 +341,6 @@ echo "  kubectl logs -n ${NS} -l pgpilot.io/monitor=primary-db -f"
 echo "  kubectl logs -n ${NS} -l pgpilot.io/monitor=secondary-db -f"
 echo "  kubectl logs -n ${NS} -l pgpilot.io/monitor=tertiary-db -f"
 echo "  kubectl port-forward -n ${NS} svc/pgpilot-primary-db 9187:9187"
-echo "  curl http://localhost:9187/metrics | head"
+echo "  curl -s http://localhost:9187/metrics | grep '^pgwatch_' | head"
 echo ""
 echo "  hack/testdb/setup.sh teardown   # to clean up"

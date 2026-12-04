@@ -4,12 +4,13 @@
 ## in clear text and visible via `kubectl get pgpilotmonitor`. (The collector
 ## pod does not show them: it reads them from a Secret the operator
 ## generates, pgpilot-dev-inline-credentials.)
+##
+## The monitor names no namespace: apply it with `-n <namespace>`.
 
 apiVersion: pgpilot.io/v1
 kind: PgpilotMonitor
 metadata:
   name: dev-inline
-  namespace: dev
 spec:
   database:
     host: postgres.dev.svc.cluster.local

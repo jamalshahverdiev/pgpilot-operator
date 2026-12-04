@@ -1,3 +1,14 @@
+# The test databases of hack/testdb. Started by setup.sh, which writes .env
+# next to this file with the two values the services need:
+#
+#   TESTDB_POSTGRES_PASSWORD  the password of the superuser, random for each
+#                             rig
+#   TESTDB_HOST_IP            the address of this machine as the Kubernetes
+#                             cluster reaches it (HOST_IP of setup.sh)
+#
+# Each database is published on 127.0.0.1 and on that address, not on every
+# interface of the machine. docker compose reads .env by itself, so the
+# commands of scenarios.md work once setup.sh has run.
 services:
   postgres-primary:
     image: postgres:16-alpine
@@ -9,10 +20,11 @@ services:
       - -c
       - pg_stat_statements.track=all
     ports:
-      - "15432:5432"
+      - "127.0.0.1:15432:5432"
+      - "${TESTDB_HOST_IP:?run hack/testdb/setup.sh, which writes hack/testdb/.env}:15432:5432"
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./init/primary.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - pgdata-primary:/var/lib/postgresql/data
@@ -32,10 +44,11 @@ services:
       - -c
       - pg_stat_statements.track=all
     ports:
-      - "15433:5432"
+      - "127.0.0.1:15433:5432"
+      - "${TESTDB_HOST_IP:?run hack/testdb/setup.sh, which writes hack/testdb/.env}:15433:5432"
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./init/secondary.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - pgdata-secondary:/var/lib/postgresql/data
@@ -55,10 +68,11 @@ services:
       - -c
       - pg_stat_statements.track=all
     ports:
-      - "15434:5432"
+      - "127.0.0.1:15434:5432"
+      - "${TESTDB_HOST_IP:?run hack/testdb/setup.sh, which writes hack/testdb/.env}:15434:5432"
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./init/tertiary.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
       - pgdata-tertiary:/var/lib/postgresql/data
@@ -78,7 +92,7 @@ services:
       TARGET_HOST: postgres-primary
       TARGET_DB: app_primary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./init/workload-primary.sh:/workload.sh:ro
     entrypoint: ["/bin/sh", "/workload.sh"]
@@ -93,7 +107,7 @@ services:
       TARGET_HOST: postgres-secondary
       TARGET_DB: app_secondary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./init/workload-secondary.sh:/workload.sh:ro
     entrypoint: ["/bin/sh", "/workload.sh"]
@@ -108,7 +122,7 @@ services:
       TARGET_HOST: postgres-tertiary
       TARGET_DB: app_tertiary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./init/workload-tertiary.sh:/workload.sh:ro
     entrypoint: ["/bin/sh", "/workload.sh"]
@@ -127,7 +141,7 @@ services:
       TARGET_HOST: postgres-primary
       TARGET_DB: app_primary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
     volumes:
       - ./stress/bloat.sh:/run.sh:ro
     entrypoint: ["/bin/sh", "/run.sh"]
@@ -143,7 +157,7 @@ services:
       TARGET_HOST: postgres-primary
       TARGET_DB: app_primary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
       HOLDERS: "5"
       HOLDER_SECS: "600"
     volumes:
@@ -161,7 +175,7 @@ services:
       TARGET_HOST: postgres-primary
       TARGET_DB: app_primary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
       SNAPSHOT_SECS: "600"
     volumes:
       - ./stress/planner.sh:/run.sh:ro
@@ -178,7 +192,7 @@ services:
       TARGET_HOST: postgres-primary
       TARGET_DB: app_primary
       TARGET_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${TESTDB_POSTGRES_PASSWORD:?run hack/testdb/setup.sh, which writes hack/testdb/.env}
       IDLE_TX_SECS: "7200"
     volumes:
       - ./stress/idle-tx.sh:/run.sh:ro

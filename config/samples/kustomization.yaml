@@ -1,4 +1,8 @@
 ## Append samples of your project ##
+# The two samples name no namespace:
+#   kubectl apply -k config/samples -n <namespace>
+# The other samples of this directory are examples of single features, to
+# read and to apply one at a time.
 resources:
 - pgpilot_v1_pgpilotmonitor.yaml
 - pgpilot_v1_pgpilotmetriclibrary.yaml

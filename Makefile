@@ -154,6 +154,10 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 		echo "Kind is not installed. Please install Kind manually."; \
 		exit 1; \
 	}
+	@command -v "$(HELM)" >/dev/null 2>&1 || { \
+		echo "helm is not installed: the e2e suite installs the chart with it."; \
+		exit 1; \
+	}
 	@mkdir -p "$$(dirname "$(E2E_KUBECONFIG)")"
 	@clusters="$$($(KIND) get clusters)"; \
 	if printf '%s\n' "$$clusters" | grep -qxF -- "$(KIND_CLUSTER)"; then \
@@ -168,8 +172,8 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 test-e2e: setup-test-e2e manifests generate fmt vet ## Run the e2e tests. Expected an isolated environment using Kind.
 	@rc=0; \
 	KUBECONFIG="$(E2E_KUBECONFIG)" CERT_MANAGER_INSTALL_SKIP=$(CERT_MANAGER_INSTALL_SKIP) \
-	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) \
-		go test -tags=e2e ./test/e2e/ -v -ginkgo.v || rc=$$?; \
+	KIND=$(KIND) KIND_CLUSTER=$(KIND_CLUSTER) HELM="$(HELM)" \
+		go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.timeout=20m -timeout 25m || rc=$$?; \
 	$(e2e-delete-cluster) || true; \
 	exit $$rc
 
@@ -205,7 +209,9 @@ govulncheck: govulncheck-bin ## Report known vulnerabilities reachable from the 
 # CRDs are skipped by kubeconform: the published schemas do not cover
 # CustomResourceDefinition itself. They are checked elsewhere - the API server
 # of the envtest suite installs them, and test/chart proves the chart renders
-# exactly those files.
+# exactly those files. The ServiceMonitor of the operator's own metrics is
+# skipped as well (its schema comes with prometheus-operator); test/chart
+# looks at its fields.
 HELM ?= helm
 HELM_CHART ?= charts/pgpilot-operator
 HELM_KUBE_VERSION ?= 1.31.0
@@ -216,6 +222,14 @@ HELM_VALIDATE_SETS ?= - \
 	metrics.enabled=false \
 	metrics.secure=false \
 	serviceAccount.create=false,serviceAccount.name=existing \
+	rbac.helperRoles.create=false \
+	rbac.helperRoles.aggregateToEdit=true,rbac.helperRoles.aggregateToView=true \
+	metrics.certSecretName=metrics-cert \
+	metrics.serviceMonitor.enabled=true \
+	metrics.secure=false,metrics.serviceMonitor.enabled=true \
+	replicaCount=2 \
+	healthProbe.port=9440 \
+	log.level=debug,log.format=console \
 	credentials.recheckInterval=1m \
 	migrations.storedImageTag=false
 
@@ -228,7 +242,7 @@ helm-validate: kubeconform ## Render the Helm chart with its toggles and validat
 		rendered="$$("$(HELM)" template pgpilot-operator "$(HELM_CHART)" \
 			--namespace pgpilot-system --kube-version $(HELM_KUBE_VERSION) $$args)" || exit 1; \
 		printf '%s\n' "$$rendered" | "$(KUBECONFORM)" -strict -summary \
-			-kubernetes-version $(HELM_KUBE_VERSION) -skip CustomResourceDefinition - || exit 1; \
+			-kubernetes-version $(HELM_KUBE_VERSION) -skip CustomResourceDefinition,ServiceMonitor - || exit 1; \
 	done
 
 ##@ Build
@@ -238,8 +252,8 @@ build: manifests generate fmt vet ## Build manager binary.
 	go build -o bin/manager cmd/main.go
 
 .PHONY: run
-run: manifests generate fmt vet ## Run a controller from your host.
-	go run ./cmd/main.go
+run: manifests generate fmt vet ## Run a controller from your host, with logs for a terminal.
+	go run ./cmd/main.go --zap-devel
 
 # If you wish to build the manager image targeting other platforms you can use the --platform flag.
 # (i.e. docker build --platform linux/arm64). However, you must enable docker buildKit for it.
@@ -259,6 +273,8 @@ docker-push: ## Push docker image with the manager.
 # - be able to push the image to your registry (i.e. if you do not set a valid value via IMG=<myregistry/image:<tag>> then the export will fail)
 # To adequately provide solutions that are compatible with multiple platforms, you should consider using this option.
 PLATFORMS ?= linux/arm64,linux/amd64
+# Further arguments for the build, e.g. the labels a release gives its image.
+BUILDX_ARGS ?=
 .PHONY: docker-buildx
 docker-buildx: ## Build and push docker image for the manager for cross-platform support
 	# copy existing Dockerfile and insert --platform=${BUILDPLATFORM} into Dockerfile.cross, and preserve the original Dockerfile
@@ -268,7 +284,7 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	# A failed build or push must fail the target; the builder and the
 	# generated Dockerfile are cleaned up either way.
 	@rc=0; \
-	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) --tag ${IMG} -f Dockerfile.cross . || rc=$$?; \
+	$(CONTAINER_TOOL) buildx build --push --platform=$(PLATFORMS) $(BUILDX_ARGS) --tag ${IMG} -f Dockerfile.cross . || rc=$$?; \
 	$(CONTAINER_TOOL) buildx rm pgpilot-operator-builder || true; \
 	rm -f Dockerfile.cross; \
 	exit $$rc
@@ -292,6 +308,41 @@ build-installer: manifests generate kustomize ## Generate a consolidated YAML wi
 	@mkdir -p dist
 	@$(call render-default,dist/install.yaml)
 	@echo "wrote dist/install.yaml for ${IMG}"
+
+##@ Release
+
+# A release is a tag vX.Y.Z on a commit whose files carry that version, and
+# three things published under it: the image, the chart and the install
+# manifest. hack/release.sh writes and checks the version in the files;
+# .github/workflows/release.yml publishes for a pushed tag. The steps are in
+# docs/releasing.md.
+CHART_DIR ?= charts/pgpilot-operator
+# Image and chart share this OCI repository.
+CHART_REGISTRY ?= oci://registry-1.docker.io/jamalshahverdiev
+DIST ?= dist
+
+.PHONY: release-prepare
+release-prepare: ## Write a version into the tree: make release-prepare VERSION=v1.2.3 CHART_VERSION=0.3.0
+	@hack/release.sh prepare "$(VERSION)" "$(CHART_VERSION)"
+
+.PHONY: release-check
+release-check: ## Fail unless the tree is the release a tag names: make release-check TAG=v1.2.3
+	@hack/release.sh check "$(TAG)"
+
+.PHONY: release-notes
+release-notes: ## Print the changelog section of a release: make release-notes TAG=v1.2.3
+	@hack/release.sh notes "$(TAG)"
+
+.PHONY: helm-package
+helm-package: ## Package the Helm chart into dist/, under the version of its Chart.yaml.
+	@command -v "$(HELM)" >/dev/null 2>&1 || { echo "helm is not installed"; exit 1; }
+	@mkdir -p "$(DIST)"
+	"$(HELM)" package "$(CHART_DIR)" --destination "$(DIST)"
+
+.PHONY: helm-push
+helm-push: helm-package ## Push the packaged chart to CHART_REGISTRY (log in with `helm registry login` first).
+	@version="$$(hack/release.sh chart-version)" || exit 1; \
+	"$(HELM)" push "$(DIST)/pgpilot-operator-$$version.tgz" "$(CHART_REGISTRY)"
 
 ##@ Deployment
 

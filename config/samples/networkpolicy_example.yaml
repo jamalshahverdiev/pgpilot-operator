@@ -1,17 +1,23 @@
 ## Example NetworkPolicy for pgpilot-operator.
 ##
 ## This allows:
-## 1. pgwatch monitor pods → target PostgreSQL databases (egress on port 5432)
+## 1. pgwatch monitor pods → target PostgreSQL databases (egress on port 5432,
+##    to the addresses you name)
 ## 2. Prometheus/vmagent → pgwatch monitor pods (ingress on port 9187; only
 ##    monitors with the Prometheus sink listen there)
-## 3. Operator manager pod → Kubernetes API (egress on port 443)
+## 3. Operator manager pod → Kubernetes API (egress on the port the API
+##    server listens on) and the cluster's DNS
 ##
 ## The operator never connects to a database, and a monitor pod never talks
 ## to the Kubernetes API. A monitor with the gRPC sink connects out to its
 ## receiver: add an egress rule for it (see the comment below), or the
 ## collector waits for the receiver, exits and is restarted for ever.
 ##
-## Adapt the namespace selectors and pod selectors to your environment.
+## Adapt the namespaces of the two policies (`metadata.namespace`), the
+## namespace selectors, pod selectors, ports and addresses to your
+## environment. The collector rules name their peers on purpose: whoever may
+## write a PgpilotMonitor chooses where its collector connects and which
+## credentials it sends there (docs/security.md).
 
 ---
 # Allow pgwatch monitor pods to reach PostgreSQL and expose metrics
@@ -19,6 +25,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: pgpilot-monitor-policy
+  # The namespace of your PgpilotMonitors; one policy for each of them.
   namespace: team-users
 spec:
   podSelector:
@@ -28,21 +35,56 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Allow Prometheus / vmagent scrape on metrics port
-    - ports:
+    # Allow the scrape of the metrics port, from the namespace of your
+    # Prometheus / vmagent and from nowhere else: /metrics has no
+    # authentication, and with the larger presets it carries statement texts
+    # (docs/security.md). The port is spec.sinks.prometheus.port.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
         - protocol: TCP
           port: 9187
   egress:
-    # Allow connection to PostgreSQL
-    - ports:
+    # Allow connection to PostgreSQL, at the addresses of your databases. A
+    # rule with a port and no destination lets a collector reach any server
+    # on that port, one of the monitor author's included, and with it the
+    # credentials the monitor names.
+    - to:
+        # A database outside the cluster, by address ...
+        - ipBlock:
+            cidr: 192.0.2.10/32
+        # ... or one inside it, by namespace and pod labels:
+        # - namespaceSelector:
+        #     matchLabels:
+        #       kubernetes.io/metadata.name: databases
+        #   podSelector:
+        #     matchLabels:
+        #       app.kubernetes.io/name: postgresql
+      ports:
+        # spec.database.port of the monitors.
         - protocol: TCP
           port: 5432
     # With spec.sinks.grpc: allow the collector out to the receiver
-    # - ports:
+    # - to:
+    #     - namespaceSelector:
+    #         matchLabels:
+    #           kubernetes.io/metadata.name: <namespace of the receiver>
+    #   ports:
     #     - protocol: TCP
     #       port: <port of spec.sinks.grpc.endpoint>
-    # Allow DNS resolution
-    - ports:
+    # Allow DNS resolution, by the cluster's DNS only. Where NodeLocal
+    # DNSCache is in use the pods ask a node-local address instead: allow
+    # that address (an ipBlock) in place of the selectors.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
@@ -54,7 +96,10 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: pgpilot-operator-policy
-  namespace: pgpilot-operator-system
+  # The namespace the operator is installed in: pgpilot-system with the Helm
+  # chart as the quickstart installs it, pgpilot-operator-system with
+  # `make deploy`.
+  namespace: pgpilot-system
 spec:
   podSelector:
     matchLabels:
@@ -62,12 +107,27 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # Kubernetes API server
+    # Kubernetes API server. Many network plugins judge a connection by
+    # where it really goes, after the Service address has been translated:
+    # the port then is the one the API server listens on, 6443 on most
+    # clusters (`kubectl get endpointslices -n default kubernetes`), not the
+    # 443 of the kubernetes Service. Both are allowed here; narrow it down,
+    # and name the address of the API server (an ipBlock), where you can.
     - ports:
         - protocol: TCP
           port: 443
-    # DNS resolution
-    - ports:
+        - protocol: TCP
+          port: 6443
+    # DNS resolution, by the cluster's DNS only (see the note on NodeLocal
+    # DNSCache above).
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP

@@ -2,6 +2,139 @@
 
 ## Unreleased
 
+### Releases
+
+- A release is made by a workflow again. Pushing a tag `vX.Y.Z` runs
+  `.github/workflows/release.yml`: it checks that the tag is on `main` and
+  that the files of the tree carry its version, runs the tests, and then
+  publishes the image for `linux/amd64` and `linux/arm64`, the Helm chart,
+  and a GitHub release with `install.yaml`. `make release-prepare` writes a
+  version into the tree and refuses one that is not later than the last;
+  `make release-check` compares the tree with a tag;
+  [docs/releasing.md](docs/releasing.md) has the steps.
+- New `make helm-package` and `make helm-push`; `make docker-buildx` takes
+  further arguments in `BUILDX_ARGS`.
+- [docs/upgrading.md](docs/upgrading.md) puts the upgrade notes of this
+  changelog into the order to follow when coming from v1.0.x, with the
+  `helm upgrade` command for each way the chart of v1.0.1 was installed and
+  what a rollback does. Its commands were run against that release.
+
+### Documentation, examples and the developer rig
+
+- The scrape configuration of the observability guide turned every target
+  into the address `<port>:<port>`, and selected every annotated pod of the
+  cluster. It now keeps the collectors only and builds the address from the
+  pod's IP, IPv6 included.
+- The samples name no namespace:
+  `kubectl apply -k config/samples -n <namespace>` works in one of your
+  choosing, and the header of the sample says which Secret it needs. Their
+  example SQL is keyed to PostgreSQL 14, the oldest version the built-in
+  metrics cover.
+- The example NetworkPolicy of the operator is in `pgpilot-system`, where
+  the quickstart installs it, allows the API server on 6443 as well as 443,
+  and names the cluster's DNS.
+- The "Checkpoint rate" panel of the starter dashboard showed nothing on
+  PostgreSQL 17 and newer, where the counters moved to
+  `pg_stat_checkpointer`. It reads both.
+- `status.configHash` was described as changing with every rollout. It
+  covers the generated configuration only; a changed image, metrics port or
+  Secret replaces the pod under the same hash.
+- While a collector cannot reach its database, pgwatch writes a
+  `pgwatch_instance_up` of `0` that carries the label `dbname` alone,
+  without the namespace. The guides say so, the scrape configuration puts
+  the namespace on the target, and the quickstart shows what the `basic`
+  preset really exports.
+- `hack/testdb`: the databases are published on `127.0.0.1` and on the
+  address the cluster reaches the machine by, not on every interface, and
+  the superuser has a password made up for each rig instead of `postgres`.
+  The workload scripts' `DELETE ... LIMIT` was not valid SQL and its error
+  was thrown away, so nothing was ever deleted. `setup.sh` waits for the
+  monitors, not for Deployments that may not exist yet.
+- `hack/monitoring/setup.sh` finds the operator of a Helm install as well,
+  stops when it finds none, stays on the kubectl context it started with,
+  and installs into, and tears down, only a `monitoring` namespace it
+  created itself.
+- `AGENTS.md` describes this repository instead of a freshly scaffolded
+  kubebuilder project.
+
+### Tests
+
+- **The e2e suite runs a monitor.** `make test-e2e` used to check that the
+  operator pod starts and serves its own metrics, and nothing of what the
+  operator is for. It now starts a PostgreSQL in the Kind cluster, creates a
+  PgpilotMonitor with a metric library, and waits for the measurements of
+  pgwatch at the Service; it changes the library and deletes the monitor;
+  and it does all of it twice, with the operator installed by kustomize and
+  by the Helm chart, where it also scrapes the operator's metrics with and
+  without the chart's `metrics-reader` role. The target needs `helm` next to
+  `kind`.
+- **`make test-integration` (`hack/integration-test.sh`) is that check for an
+  operator that is already installed.** It used to point a monitor at a host
+  that does not exist and count conditions that are true without a database.
+  It creates the namespaces `e2e-database` and `e2e-monitors`, deletes what
+  it created when it ends, refuses to start where one of them exists, and
+  stays on the kubectl context it started with.
+
+### Helm chart and kustomize
+
+- **The metrics of the operator can be scraped on a Helm install.** The chart
+  turned the endpoint on and gave it nothing else: no Service, no container
+  port, and not the right to check the token of a scraper, so every scrape
+  ended in `Authentication failed`. It now creates the Service
+  `<full name>-metrics`, the ClusterRole the operator needs for the check,
+  and `<full name>-metrics-reader` for the scraper, which you bind to the
+  ServiceAccount of your Prometheus. New values: `metrics.certSecretName` (a
+  certificate for the endpoint), `metrics.serviceMonitor.*` (off by default),
+  `metrics.service.annotations`. See
+  [observability.md](docs/observability.md#the-operators-own-metrics).
+- **Roles for the people who write monitors.** The chart creates
+  `<full name>-edit` and `<full name>-view` (`rbac.helperRoles.create`)
+  and binds them to nobody. `rbac.helperRoles.aggregateToEdit` and
+  `aggregateToView` add them to the built-in `admin`, `edit` and `view`
+  roles; both are off, see [security.md](docs/security.md).
+- **The operator logs JSON at info level.** It used to log in zap's
+  development mode: console lines at debug level, a line for every event it
+  recorded. `log.level` and `log.format` of the chart change it, or
+  `--zap-devel` for the old behaviour (`make run` passes it).
+- **Value combinations that could not work are refused** when the chart is
+  rendered, with what to set instead:
+  - `serviceAccount.create=false` without `serviceAccount.name`: the operator
+    would have run as the `default` ServiceAccount of the namespace, with its
+    ClusterRole bound to that account.
+  - `replicaCount` above 1 with `leaderElection.enabled=false`: every pod
+    would reconcile every monitor.
+  - `healthProbe.bindAddress` is replaced by `healthProbe.port` (default
+    8081), which the probes of the pod follow; with another address the pod
+    never became ready. A stored `:8081` is accepted, and so is the address
+    of the port that is set; any other has to be emptied
+    (`--set healthProbe.bindAddress=""`).
+- **`helm upgrade --reuse-values` from chart 0.1.1 works.** The values of
+  that release know nothing of `credentials`, and the chart failed on them
+  (`nil pointer evaluating interface {}.recheckInterval`). Every value added
+  since behaves as its default where it is missing.
+- New values `extraArgs`, `extraEnv`, `podAnnotations`, `podLabels`.
+- kustomize: the `[CERTMANAGER]` and `[METRICS-WITH-CERTS]` switches of
+  `config/default/kustomization.yaml` pointed at a directory that did not
+  exist. `config/certmanager` is there now, with a self-signed issuer and the
+  certificate of the metrics endpoint.
+
+### Security and trust model
+
+- New: [`docs/security.md`](docs/security.md) says what permission to write a
+  `PgpilotMonitor` amounts to (as much as creating Deployments and reading
+  Secrets in its namespace), what a collector's `/metrics` gives away and to
+  whom, and what the operator itself may do. The README no longer calls the
+  operator "multi-tenant safe": it keeps namespaces apart, and nothing
+  between the people who share one.
+- The helper roles for monitors and metric libraries carry a note of what
+  they hand out.
+- The example NetworkPolicy let every pod of the cluster scrape the
+  collectors, and let a collector reach any server on the PostgreSQL and DNS
+  ports: its rules named ports and no peers. It now allows the scrape from
+  the namespace of the monitoring stack only, and egress to the databases
+  and the cluster's DNS you name. If you applied the earlier example, give
+  its rules a `from` and a `to`.
+
 ### Which images run, and how they are scraped
 
 - **A list of allowed image repositories.** A monitor names the image of its
@@ -80,7 +213,8 @@ Upgrade notes:
   addition: the pod template names the ServiceAccount `default`, which is
   the account it ran as anyway. **An account that was set on a collector's
   Deployment by hand, or by a policy, is replaced by `default`**: put it into
-  `spec.serviceAccountName` of the monitor before upgrading.
+  `spec.serviceAccountName` of the monitor as soon as the CRDs are upgraded.
+  The CRDs of earlier releases do not have the field and drop it.
 - On OpenShift the collectors of a namespace where `nonroot-v2` was granted
   to make them start now run as a user of the namespace's range, because
   `restricted-v2` validates them again and is tried first. Set
@@ -947,7 +1081,9 @@ Security and installation fixes. Upgrading is recommended for every install.
 
   `helm upgrade` reuses the values of the previous release, so
   `installCRDs=true` has to be passed explicitly if it was `false` before;
-  otherwise the stale CRDs stay in place without any error.
+  otherwise the stale CRDs stay in place without any error. A command that
+  sets a value and has no flag for the stored ones drops them all:
+  [docs/upgrading.md](docs/upgrading.md) has the whole commands.
 - Objects that already store an unparseable `interval` (`"60"`, `"1d"`) must
   have it corrected with `kubectl edit` or `kubectl patch`. Until then the API
   server rejects every other write to the object, including the removal of its
@@ -957,7 +1093,15 @@ Security and installation fixes. Upgrading is recommended for every install.
 
 ## v1.0.1
 
-Testbed enhancements — no operator code changes.
+Testbed enhancements. The operator behaves as in v1.0.0; two things around
+it changed:
+
+- The Go module path was corrected, from
+  `github.com/jamalshahverdiyev/pgpilot-operator` to
+  `github.com/jamalshahverdiev/pgpilot-operator`, in `go.mod`, `PROJECT` and
+  every import. Code that imported `api/v1` under the old path has to change
+  the path.
+- The kustomize manifests name the published image instead of a placeholder.
 
 - Added third test database (`app_tertiary` on `:15434`) with analytics schema
   (tenants, events, reports), FK-missing joins, unused indexes and HOT-update
@@ -972,7 +1116,8 @@ Testbed enhancements — no operator code changes.
 
 ## v1.0.0
 
-Initial release of pgpilot-operator.
+Initial release of pgpilot-operator. (It was published as an image and a
+chart; the repository has no `v1.0.0` tag.)
 
 ### Features
 
@@ -988,7 +1133,9 @@ Initial release of pgpilot-operator.
 - Finalizer for clean deletion
 - Event recorder: Normal/Warning events for key lifecycle transitions
 - Hardened security: non-root, read-only root FS, drop ALL capabilities, least-privilege RBAC
-- Helm chart with toggles for CRDs, leader election, RBAC, ServiceMonitor
+- Helm chart with toggles for CRDs, leader election, RBAC and the operator's
+  metrics endpoint. (This entry used to list a ServiceMonitor toggle, which
+  the chart did not have before the release after v1.0.2.)
 - GitHub Actions CI: lint (Go + Helm), unit tests, envtest, e2e (kind)
 - Release artifacts: Docker image (Docker Hub) + Helm OCI chart, published manually via `make docker-push` + `helm push`
 - Documentation: quickstart, CRD reference, architecture, observability, troubleshooting

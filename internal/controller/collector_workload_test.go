@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -387,6 +389,29 @@ var _ = Describe("The collector pod", func() {
 		}, timeout, interval).Should(Succeed())
 	})
 
+	// spec.resources is handed on as it is, its third field included. A
+	// claim is one of the pod's, and the collector pod has none: the API
+	// server refuses it, or, where resource claims are not turned on (as on
+	// Kubernetes 1.28 and 1.30), drops it without a word.
+	It("cannot be given resource claims", func() {
+		monitor := withSpec(minimalMonitor(ns, "claims"), []any{map[string]any{"name": "gpu"}}, "resources", "claims")
+		createForSpec(monitor)
+		key := client.ObjectKeyFromObject(monitor)
+		Eventually(func(g Gomega) {
+			var m pgpilotv1.PgpilotMonitor
+			g.Expect(k8sClient.Get(context.TODO(), key, &m)).To(Succeed())
+			g.Expect(m.Status.ObservedGeneration).To(Equal(m.Generation))
+			cond := meta.FindStatusCondition(m.Status.Conditions, "Ready")
+			g.Expect(cond).NotTo(BeNil())
+			if cond.Reason == "ApplyRejected" {
+				g.Expect(cond.Message).To(ContainSubstring("claims"))
+				return
+			}
+			g.Expect(collectorOf(key)(g).Spec.Template.Spec.Containers[0].Resources.Claims).To(BeEmpty(),
+				"the collector was given a claim its pod does not have")
+		}, timeout, interval).Should(Succeed())
+	})
+
 	It("gets the port and the probes of the Prometheus sink, and loses them with it", func() {
 		monitor := minimalMonitor(ns, "sinks")
 		createForSpec(monitor)
@@ -434,6 +459,107 @@ var _ = Describe("The collector pod", func() {
 
 		setSinks(map[string]any{"prometheus": map[string]any{"enabled": true}})
 		Eventually(probed, timeout, interval).Should(Succeed())
+	})
+
+	// A change of the monitor is a change of what it generated, in both
+	// directions: what the monitor no longer says has to go from the stored
+	// objects, not only stay out of what the operator applies next.
+	It("follows a changed port and changed labels and annotations, and drops the ones taken away", func() {
+		monitor := minimalMonitor(ns, "changes")
+		monitor = withSpec(monitor, map[string]any{
+			"labels":      map[string]any{"team": "payments", "tier": "gold"},
+			"annotations": map[string]any{"example.com/owner": "jane", "example.com/note": "first"},
+		}, "podMetadata")
+		monitor = withSpec(monitor, map[string]any{
+			"labels":      map[string]any{"scrape": "yes", "zone": "a"},
+			"annotations": map[string]any{"example.com/service": "one", "example.com/extra": "x"},
+		}, "serviceMetadata")
+		createForSpec(monitor)
+		key := client.ObjectKeyFromObject(monitor)
+		generated := types.NamespacedName{Name: "pgpilot-" + key.Name, Namespace: key.Namespace}
+
+		serviceOf := func(g Gomega) *corev1.Service {
+			var svc corev1.Service
+			g.Expect(k8sClient.Get(context.TODO(), generated, &svc)).To(Succeed())
+			g.Expect(svc.Spec.Ports).To(HaveLen(1))
+			return &svc
+		}
+		listensOn := func(g Gomega, port int) {
+			dep := collectorOf(key)(g)
+			c := dep.Spec.Template.Spec.Containers[0]
+			g.Expect(c.Ports).To(HaveLen(1))
+			g.Expect(c.Ports[0].ContainerPort).To(BeEquivalentTo(port))
+			g.Expect(c.ReadinessProbe.TCPSocket.Port.IntValue()).To(Equal(port))
+			g.Expect(c.LivenessProbe.TCPSocket.Port.IntValue()).To(Equal(port))
+			g.Expect(c.Args).To(ContainElement(fmt.Sprintf("prometheus://0.0.0.0:%d", port)))
+			svc := serviceOf(g)
+			g.Expect(svc.Spec.Ports[0].Port).To(BeEquivalentTo(port))
+			// By the name of the container port, or by its number.
+			target := svc.Spec.Ports[0].TargetPort
+			g.Expect(target.String()).To(BeElementOf(c.Ports[0].Name, fmt.Sprint(port)))
+		}
+
+		Eventually(func(g Gomega) {
+			listensOn(g, 9187)
+			pod := collectorOf(key)(g).Spec.Template
+			g.Expect(pod.Labels).To(And(HaveKeyWithValue("team", "payments"), HaveKeyWithValue("tier", "gold")))
+			g.Expect(pod.Annotations).To(And(
+				HaveKeyWithValue("example.com/owner", "jane"), HaveKeyWithValue("example.com/note", "first")))
+			svc := serviceOf(g)
+			g.Expect(svc.Labels).To(And(HaveKeyWithValue("scrape", "yes"), HaveKeyWithValue("zone", "a")))
+			g.Expect(svc.Annotations).To(And(
+				HaveKeyWithValue("example.com/service", "one"), HaveKeyWithValue("example.com/extra", "x")))
+		}, timeout, interval).Should(Succeed())
+		ownLabels := maps.Clone(collectorOf(key)(Default).Spec.Selector.MatchLabels)
+		Expect(ownLabels).NotTo(BeEmpty())
+
+		// One value changed, one key taken away, one added, in each place;
+		// and another port.
+		obj := &pgpilotv1.PgpilotMonitor{}
+		obj.Name, obj.Namespace = key.Name, key.Namespace
+		Expect(k8sClient.Patch(context.TODO(), obj, client.RawPatch(types.MergePatchType, []byte(`{"spec": {
+			"sinks": {"prometheus": {"enabled": true, "port": 9200}},
+			"podMetadata": {
+				"labels": {"team": "billing", "tier": null, "cost-center": "42"},
+				"annotations": {"example.com/owner": "joe", "example.com/note": null}},
+			"serviceMetadata": {
+				"labels": {"scrape": "no", "zone": null},
+				"annotations": {"example.com/service": "two", "example.com/extra": null}}}}`)))).To(Succeed())
+
+		Eventually(func(g Gomega) {
+			listensOn(g, 9200)
+			dep := collectorOf(key)(g)
+			pod := dep.Spec.Template
+			g.Expect(pod.Labels).To(And(
+				HaveKeyWithValue("team", "billing"), HaveKeyWithValue("cost-center", "42"), Not(HaveKey("tier"))))
+			g.Expect(pod.Annotations).To(And(
+				HaveKeyWithValue("example.com/owner", "joe"), Not(HaveKey("example.com/note"))))
+			// The pod is still its Deployment's and its Service's.
+			g.Expect(dep.Spec.Selector.MatchLabels).To(Equal(ownLabels))
+			for name, value := range ownLabels {
+				g.Expect(pod.Labels).To(HaveKeyWithValue(name, value))
+			}
+			svc := serviceOf(g)
+			g.Expect(svc.Labels).To(And(HaveKeyWithValue("scrape", "no"), Not(HaveKey("zone"))))
+			g.Expect(svc.Annotations).To(And(
+				HaveKeyWithValue("example.com/service", "two"), Not(HaveKey("example.com/extra"))))
+			for name, value := range svc.Spec.Selector {
+				g.Expect(pod.Labels).To(HaveKeyWithValue(name, value))
+			}
+		}, timeout, interval).Should(Succeed())
+
+		// And all of them gone with the blocks.
+		Expect(k8sClient.Patch(context.TODO(), obj, client.RawPatch(types.MergePatchType,
+			[]byte(`{"spec": {"podMetadata": null, "serviceMetadata": null}}`)))).To(Succeed())
+		Eventually(func(g Gomega) {
+			pod := collectorOf(key)(g).Spec.Template
+			g.Expect(pod.Labels).NotTo(Or(HaveKey("team"), HaveKey("cost-center")))
+			g.Expect(pod.Annotations).NotTo(HaveKey("example.com/owner"))
+			svc := serviceOf(g)
+			g.Expect(svc.Labels).NotTo(HaveKey("scrape"))
+			g.Expect(svc.Annotations).NotTo(HaveKey("example.com/service"))
+			listensOn(g, 9200)
+		}, timeout, interval).Should(Succeed())
 	})
 
 	DescribeTable("pulls its image as spec.image.pullPolicy says",

@@ -14,8 +14,12 @@ HOST="${TARGET_HOST:-postgres-tertiary}"
 DB="${TARGET_DB:-app_tertiary}"
 USER="${TARGET_USER:-postgres}"
 
+# run executes one batch and carries on when it fails: the workload outlives
+# a database that restarts. What psql says of a failure is not thrown away,
+# so a statement that is wrong shows in `docker logs`.
 run() {
-    psql -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 -c "$1" >/dev/null 2>&1 || true
+    psql -q -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 -c "$1" >/dev/null ||
+        echo "[workload-tertiary] a batch failed" >&2
 }
 
 echo "[workload-tertiary] starting workload against ${HOST}/${DB}"
@@ -64,12 +68,15 @@ while true; do
          WHERE id IN (SELECT id FROM reports WHERE status = 'running' ORDER BY random() LIMIT 5);
     "
 
-    # Batch 6: DELETE old events (dead tuples → bloat).
+    # Batch 6: DELETE old events (dead tuples). DELETE has no LIMIT in
+    # PostgreSQL: the rows are picked by a subquery.
     run "
         DELETE FROM events
-         WHERE occurred_at < now() - interval '14 days'
-         RETURNING id
-         LIMIT 20;
+         WHERE id IN (
+            SELECT id FROM events
+             WHERE occurred_at < now() - interval '14 days'
+             LIMIT 20
+         );
     "
 
     sleep 2

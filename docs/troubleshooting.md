@@ -401,7 +401,15 @@ kubectl logs -n <namespace> -l pgpilot.io/monitor=<name>
 ```
 
 and at the `pgwatch_instance_up` metric (`0` while the database cannot be
-reached). Usual causes: wrong host or port, a wrong password, a `sslmode` the
+reached). While it cannot, the collector serves that series with the label
+`dbname` alone; one that has never connected serves nothing else for the
+database:
+
+```
+pgwatch_instance_up{dbname="<name>"} 0
+```
+
+Usual causes: wrong host or port, a wrong password, a `sslmode` the
 server does not support, a certificate the collector does not accept, a
 network policy or firewall in between.
 
@@ -411,8 +419,10 @@ The first line pgwatch logs for a source tells which case it is:
 - `could not init connection, retrying on next iteration` followed by the
   server's error (`password authentication failed`, `no such host`, `connection
   refused`, ...) - it cannot connect; fix what the error names. When the
-  password comes from a Secret, the operator replaces the pod once the Secret
-  changes.
+  password comes from a Secret, the operator replaces the pod once it has
+  read the changed Secret again, which it does every five minutes
+  (`credentials.recheckInterval` of the chart); to have it read at once, see
+  [Rotating the database password](#rotating-the-database-password).
 - `x509: certificate signed by unknown authority` - with `sslmode:
   verify-ca` or `verify-full` the server's certificate is checked against
   the public authorities of the pgwatch image unless the monitor names its

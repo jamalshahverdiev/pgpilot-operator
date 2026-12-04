@@ -268,6 +268,10 @@ A ConfigMap is never changed in place. That is the point of the names:
 
 ## Credentials and what the operator reads
 
+What follows is how credentials reach the pod. What permission to write a
+monitor amounts to, and what the operator's own role is worth, is in
+[security.md](security.md).
+
 A monitor's credentials are either inline or in a Secret of the same namespace.
 For a Secret the operator only checks that it exists and has both keys, and
 points the pod's `PGUSER` / `PGPASSWORD` at it; the values never pass through
