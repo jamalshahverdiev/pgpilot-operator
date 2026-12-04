@@ -68,6 +68,9 @@ const (
 	// before it did can still be one.
 	reasonNoSinkEnabled = "NoSinkEnabled"
 	reasonInvalidPreset = "InvalidPreset"
+	// The image the monitor names is not of a repository the operator is
+	// allowed to run; see builder.ImagePolicy.
+	reasonImageNotAllowed = "ImageNotAllowed"
 	// An object of a generated name exists and is not the monitor's.
 	reasonNameConflict = "NameConflict"
 	// The API server refused a generated object as invalid.
@@ -163,6 +166,9 @@ type monitorStatus struct {
 	// announce holds events about what this reconcile did, to be recorded
 	// once the status that goes with them is stored.
 	announce []pendingEvent
+	// collectorApplied says that this reconcile wrote the Deployment: what
+	// it names is then what the monitor asks for now.
+	collectorApplied bool
 }
 
 type pendingEvent struct {

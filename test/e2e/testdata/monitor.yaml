@@ -1,0 +1,33 @@
+# Used by the e2e suite (test/e2e/monitor_test.go) and by hack/integration-test.sh.
+# The monitoring role of hack/testdb/init/primary.sql, and a monitor of its
+# database. Test credentials: never reuse them.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orders-credentials
+  namespace: e2e-monitors
+stringData:
+  username: pgwatch
+  password: pgwatch_secret
+---
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: orders
+  namespace: e2e-monitors
+spec:
+  database:
+    host: postgres.e2e-database.svc
+    port: 5432
+    database: app_primary
+    credentialsSecret:
+      name: orders-credentials
+    customTags:
+      env: e2e
+  metrics:
+    preset: basic
+    fromLibraries:
+      - name: shop
+  sinks:
+    prometheus:
+      enabled: true

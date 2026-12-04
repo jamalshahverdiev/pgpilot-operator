@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -63,6 +64,8 @@ type commandLine struct {
 	credentialsRecheck    time.Duration
 	migrateStoredImageTag bool
 	collectorRunAsUser    string
+	// allowedImageRepositories is a list separated by commas.
+	allowedImageRepositories string
 }
 
 // controllerOptionsFor turns the command line, and what the cluster says
@@ -77,13 +80,26 @@ func controllerOptionsFor(
 	if err != nil {
 		return controller.Options{}, fmt.Errorf("decide which user the collectors run as: %w", err)
 	}
+	imagePolicy, err := builder.ParseImagePolicy(strings.Split(flags.allowedImageRepositories, ","))
+	if err != nil {
+		return controller.Options{}, fmt.Errorf("--allowed-image-repositories: %w", err)
+	}
 	options := controller.Options{
 		ServiceMonitorEnabled: serviceMonitorEnabled,
 		CredentialsRecheck:    flags.credentialsRecheck,
 		KeepStoredImageTag:    !flags.migrateStoredImageTag,
 		CollectorRunAsUser:    collectorUser,
+		ImagePolicy:           imagePolicy,
 	}
 	return options, options.Validate()
+}
+
+// logOptions is how the operator logs when no --zap flag says otherwise: as
+// a workload does, in JSON, at info level, with a stack trace for errors
+// only. --zap-devel turns on what a developer wants at a terminal (`make
+// run` passes it), and --zap-log-level and --zap-encoder set one alone.
+func logOptions() zap.Options {
+	return zap.Options{}
 }
 
 // nolint:gocyclo
@@ -99,6 +115,7 @@ func main() {
 	var credentialsRecheck time.Duration
 	var migrateStoredImageTag bool
 	var collectorRunAsUser string
+	var allowedImageRepositories string
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -122,6 +139,12 @@ func main() {
 		"The user the pgwatch container of every collector runs as: a user ID, \"none\" to name no user and "+
 			"leave it to the platform (OpenShift assigns one from the range of the namespace), or \"auto\" "+
 			"for 65534, except on OpenShift, where no user is named but in the namespaces OpenShift assigns none in.")
+	flag.StringVar(&allowedImageRepositories, "allowed-image-repositories", "",
+		"The repositories a monitor may take the image of its collector from, separated by commas: a repository "+
+			"(registry.example.com/mirror/pgwatch), or a beginning that ends in / for all below it "+
+			"(registry.example.com/mirror/). Empty allows every image. Every tag of the operator's default "+
+			"repository is always allowed. A collector that names an image that is not allowed is removed "+
+			"where its monitor is not reconciled to the end.")
 	flag.BoolVar(&migrateStoredImageTag, "migrate-stored-image-tag", true,
 		"Remove, once at start, the pgwatch image tag that operator releases up to v1.0.2 wrote into the spec "+
 			"of the monitors they reconciled, so that those monitors run the pgwatch release of this operator. "+
@@ -129,9 +152,7 @@ func main() {
 			"pgpilot.io/keep-image-tag=true. Set to false to leave every stored tag as it is.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
 		"If set, HTTP/2 will be enabled for the metrics and webhook servers")
-	opts := zap.Options{
-		Development: true,
-	}
+	opts := logOptions()
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
@@ -191,10 +212,11 @@ func main() {
 	// generate self-signed certificates for the metrics server. While convenient for development and testing,
 	// this setup is not recommended for production.
 	//
-	// TODO(user): If you enable certManager, uncomment the following lines:
-	// - [METRICS-WITH-CERTS] at config/default/kustomization.yaml to generate and use certificates
-	// managed by cert-manager for the metrics server.
-	// - [PROMETHEUS-WITH-CERTS] at config/prometheus/kustomization.yaml for TLS certification.
+	// For a certificate from cert-manager: with kustomize, uncomment the
+	// [CERTMANAGER] and [METRICS-WITH-CERTS] sections of
+	// config/default/kustomization.yaml (and [PROMETHEUS-WITH-CERTS] of
+	// config/prometheus/kustomization.yaml for the scrape); with Helm, set
+	// metrics.certSecretName.
 	if len(metricsCertPath) > 0 {
 		setupLog.Info("Initializing metrics certificate watcher using provided certificates",
 			"metrics-cert-path", metricsCertPath, "metrics-cert-name", metricsCertName, "metrics-cert-key", metricsCertKey)
@@ -232,6 +254,8 @@ func main() {
 		credentialsRecheck:    credentialsRecheck,
 		migrateStoredImageTag: migrateStoredImageTag,
 		collectorRunAsUser:    collectorRunAsUser,
+
+		allowedImageRepositories: allowedImageRepositories,
 	}, serviceMonitorEnabled, dc)
 	if err != nil {
 		setupLog.Error(err, "invalid command line")
@@ -239,6 +263,8 @@ func main() {
 	}
 	setupLog.Info("user of the collector containers",
 		"runAsUser", controllerOptions.CollectorRunAsUser.String(), "collector-run-as-user", collectorRunAsUser)
+	setupLog.Info("images the collectors may run, besides the default",
+		"repositories", controllerOptions.ImagePolicy.String())
 
 	mgr, err := ctrl.NewManager(restConfig, controller.ManagerOptions(ctrl.Options{
 		Scheme:                 scheme,

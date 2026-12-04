@@ -1,8 +1,11 @@
+## Example: a library of metrics for the monitors of its namespace, used by
+## pgpilot_v1_pgpilotmonitor.yaml. It names no namespace: apply it into the
+## one of the monitors that list it, a monitor finds a library nowhere else.
+
 apiVersion: pgpilot.io/v1
 kind: PgpilotMetricLibrary
 metadata:
   name: business-metrics
-  namespace: team-users
   labels:
     app.kubernetes.io/name: pgpilot-operator
     app.kubernetes.io/managed-by: kustomize
@@ -12,7 +15,7 @@ spec:
       description: "Orders stuck in pending state"
       interval: 60s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  count(*) AS stuck_orders,
                  max(extract(epoch from now() - created_at))::int AS max_age_sec
@@ -26,7 +29,7 @@ spec:
       description: "Failed payment count over the last minute"
       interval: 30s
       sqls:
-        "13": |
+        "14": |
           SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                  count(*) AS failed
           FROM payments

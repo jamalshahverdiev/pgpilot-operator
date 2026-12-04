@@ -1,282 +1,261 @@
 #!/usr/bin/env bash
-# pgpilot-operator Live Integration Test
-# Requires:
-#  - kubectl configured against a cluster with the operator deployed
-#  - CRDs installed
+# Smoke test of a running pgpilot-operator, against the cluster kubectl points
+# at: a monitor of a real PostgreSQL, up to the measurements at its Service.
 #
-# Tests:
-#  1) Create PgpilotMonitor → ConfigMap, Deployment, Service created
-#  2) Status conditions: CredentialsAvailable, ConfigGenerated
-#  3) Config hash triggers rollout on spec change
-#  4) PgpilotMetricLibrary reference works
-#  5) Missing Secret → Ready=False, SecretNotFound
-#  6) Cleanup
+# It is the check of the e2e suite (test/e2e/monitor_test.go, `make test-e2e`),
+# for an operator that is already installed, by Helm or by kustomize:
+#
+#   1. a PostgreSQL with the test database of hack/testdb starts in the
+#      cluster,
+#   2. a PgpilotMonitor of it becomes Ready,
+#   3. its Service serves what pgwatch measures: the preset, and a metric of a
+#      PgpilotMetricLibrary,
+#   4. a metric added to the library arrives without the monitor being
+#      touched,
+#   5. deleting the monitor leaves nothing of it behind.
+#
+# It creates the namespaces e2e-database and e2e-monitors and deletes them
+# when it ends, and refuses to start where one of them exists: it deletes
+# what it created, and nothing else. It works on the context kubectl has when
+# it starts, and stays on it if the current context changes meanwhile. The
+# collector pulls its image and the database pulls postgres:16-alpine; the
+# first run on a cluster takes a few minutes.
+#
+# Usage: hack/integration-test.sh            (or: make test-integration)
+#        KEEP=1 hack/integration-test.sh     leave the namespaces for a look
+#
+#   OPERATOR_SELECTOR   the labels of the operator's Deployment, where an
+#                       install renamed them (nameOverride of the chart)
+#   SERIES_TIMEOUT, LIBRARY_TIMEOUT, GONE_TIMEOUT
+#                       seconds to wait for the first measurements (180), for
+#                       a changed library to arrive (300) and for the objects
+#                       of a deleted monitor to go (180)
 set -euo pipefail
 
-GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; NC='\033[0m'
+cd "$(dirname "$0")/.."
+
+DATABASE_NS=e2e-database
+MONITOR_NS=e2e-monitors
+MONITOR=orders
+COLLECTOR="pgpilot-${MONITOR}"
+MANIFESTS=test/e2e/testdata
+OPERATOR_SELECTOR="${OPERATOR_SELECTOR:-control-plane=controller-manager,app.kubernetes.io/name=pgpilot-operator}"
+SERIES_TIMEOUT="${SERIES_TIMEOUT:-180}"
+LIBRARY_TIMEOUT="${LIBRARY_TIMEOUT:-300}"
+GONE_TIMEOUT="${GONE_TIMEOUT:-180}"
+
+# The namespaces this run created: the only ones it deletes.
+CREATED=()
+
+if [ -t 1 ]; then
+  GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; NC='\033[0m'
+else
+  GREEN=''; RED=''; YELLOW=''; NC=''
+fi
 PASS=0; FAIL=0
 ok()   { echo -e "${GREEN}[PASS]${NC} $*"; PASS=$((PASS+1)); }
 fail() { echo -e "${RED}[FAIL]${NC} $*"; FAIL=$((FAIL+1)); }
 info() { echo -e "${YELLOW}[INFO]${NC} $*"; }
+die()  { echo -e "${RED}[FAIL]${NC} $*" >&2; exit 1; }
 
-TEST_NS="pgpilot-integration-test"
-
-trap 'info "Cleaning up..."; kubectl delete namespace "$TEST_NS" --ignore-not-found --wait=false 2>/dev/null' EXIT
-
-# ---------------------------------------------------------------------------
-# 0. Setup namespace + Secret
-# ---------------------------------------------------------------------------
-info "Creating test namespace ${TEST_NS}..."
-kubectl create namespace "$TEST_NS" --dry-run=client -o yaml | kubectl apply -f -
-
-info "Creating credentials Secret..."
-kubectl create secret generic test-db-creds \
-  --namespace "$TEST_NS" \
-  --from-literal=username=pgwatch \
-  --from-literal=password=testpass \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-# ---------------------------------------------------------------------------
-# 1. Create PgpilotMonitor
-# ---------------------------------------------------------------------------
-info "Test 1: Create PgpilotMonitor"
-cat <<EOF | kubectl apply -f -
-apiVersion: pgpilot.io/v1
-kind: PgpilotMonitor
-metadata:
-  name: test-db
-  namespace: ${TEST_NS}
-spec:
-  database:
-    host: pg.example.com
-    port: 5432
-    database: testdb
-    sslmode: disable
-    credentialsSecret:
-      name: test-db-creds
-    customTags:
-      env: integration-test
-  metrics:
-    preset: basic
-  sinks:
-    prometheus:
-      enabled: true
-      port: 9187
-  podMetadata:
-    labels:
-      test-run: "true"
-    annotations:
-      prometheus.io/scrape: "true"
-EOF
-
-# ---------------------------------------------------------------------------
-# 2. Verify child resources created
-# ---------------------------------------------------------------------------
-# Each configuration has a ConfigMap of its own, pgpilot-test-db-config-<hash>.
-# The one that counts is the one the collector's pod template mounts.
-mounted_configmap() {
-  kubectl get deployment pgpilot-test-db -n "$TEST_NS" \
-    -o jsonpath='{.spec.template.spec.volumes[?(@.configMap)].configMap.name}' 2>/dev/null || echo ""
+# retry <seconds> <command...>: run the command every two seconds until it
+# succeeds or the time is over.
+retry() {
+  local deadline=$((SECONDS + $1)); shift
+  until "$@"; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 2
+  done
 }
 
-info "Waiting for child resources (up to 30s)..."
-for i in $(seq 1 15); do
-  sleep 2
-  DEP=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o name 2>/dev/null || echo "")
-  CM_NAME=$(mounted_configmap)
-  CM=""
-  if [[ -n "$CM_NAME" ]]; then
-    CM=$(kubectl get configmap "$CM_NAME" -n "$TEST_NS" -o name 2>/dev/null || echo "")
+# k is kubectl on the context the run started with.
+k() { kubectl --context "$CONTEXT" "$@"; }
+
+scrape() {
+  k get --request-timeout=10s \
+    --raw "/api/v1/namespaces/${MONITOR_NS}/services/${COLLECTOR}:9187/proxy/metrics" 2>/dev/null
+}
+
+# has_series <name> <minimum>: the collector serves one series of that name
+# for the monitor, with its namespace, and a value of at least the minimum.
+# A sample is `name{labels} value timestamp`: the value is what follows the
+# labels, not the last field.
+has_series() {
+  scrape | awk -v name="$1" -v min="$2" -v db="dbname=\"${MONITOR}\"" -v ns="namespace=\"${MONITOR_NS}\"" '
+    index($0, name "{") == 1 && index($0, db) && index($0, ns) {
+      n++
+      rest = $0
+      sub(/^.*\} /, "", rest)
+      split(rest, field, " ")
+      if (field[1] + 0 >= min) good++
+    }
+    END { exit !(n == 1 && good == 1) }'
+}
+
+# What a monitor generates. A ServiceMonitor as well, where the cluster has
+# that kind.
+GENERATED_KINDS=deployment,replicaset,pod,service,configmap
+generated() {
+  k get "$GENERATED_KINDS" -n "$MONITOR_NS" -l app.kubernetes.io/name=pgpilot-monitor -o name
+}
+
+# Nothing is left only when the cluster says so: a call that fails is not an
+# empty list.
+nothing_generated() {
+  local left
+  left="$(generated 2>/dev/null)" || return 1
+  [ -z "$left" ]
+}
+
+diagnostics() {
+  [ "${#CREATED[@]}" -gt 0 ] || return 0
+  info "The monitor:"
+  k get pgpilotmonitor,pgpilotmetriclibrary -n "$MONITOR_NS" -o wide 2>&1 || true
+  k get pgpilotmonitor "$MONITOR" -n "$MONITOR_NS" \
+    -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}' 2>&1 || true
+  info "What it generated:"
+  k get deployment,pod,service,configmap -n "$MONITOR_NS" -o wide 2>&1 || true
+  info "Events:"
+  k get events -n "$MONITOR_NS" --sort-by=.lastTimestamp 2>&1 | tail -20 || true
+  info "The collector log:"
+  k logs "deployment/${COLLECTOR}" -n "$MONITOR_NS" --tail=40 2>&1 || true
+  info "The database:"
+  k get pod -n "$DATABASE_NS" -o wide 2>&1 || true
+}
+
+# ---------------------------------------------------------------------------
+# 0. What is there
+# ---------------------------------------------------------------------------
+command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
+CONTEXT="$(kubectl config current-context 2>/dev/null)" || die "kubectl has no current context"
+info "Cluster: ${CONTEXT}"
+
+k get crd pgpilotmonitors.pgpilot.io pgpilotmetriclibraries.pgpilot.io >/dev/null 2>&1 ||
+  die "the pgpilot.io CRDs are not installed in ${CONTEXT} (or cannot be read)"
+
+replicas="$(k get deployment -A -l "$OPERATOR_SELECTOR" \
+  -o jsonpath='{range .items[*]}{.status.availableReplicas}{"\n"}{end}')" ||
+  die "cannot list Deployments in ${CONTEXT} to look for the operator"
+if ! printf '%s\n' "$replicas" | grep -q '^[1-9]'; then
+  die "no available Deployment with the labels ${OPERATOR_SELECTOR} in ${CONTEXT}: install the operator, or set OPERATOR_SELECTOR to the labels of yours"
+fi
+
+if k get crd servicemonitors.monitoring.coreos.com >/dev/null 2>&1; then
+  GENERATED_KINDS="${GENERATED_KINDS},servicemonitors.monitoring.coreos.com"
+fi
+
+# "Not there" is an empty answer; a call that fails is not an answer.
+for ns in "$DATABASE_NS" "$MONITOR_NS"; do
+  existing="$(k get namespace "$ns" --ignore-not-found -o name)" ||
+    die "cannot tell whether the namespace ${ns} exists in ${CONTEXT}"
+  if [ -n "$existing" ]; then
+    die "the namespace ${ns} exists: this test creates it and deletes it, and will not touch one that is there"
   fi
-  SVC=$(kubectl get service pgpilot-test-db -n "$TEST_NS" -o name 2>/dev/null || echo "")
-  if [[ -n "$CM" && -n "$DEP" && -n "$SVC" ]]; then break; fi
-  echo -n "."
 done
-echo ""
 
-[[ -n "$CM" ]]  && ok "ConfigMap $CM_NAME created"  || fail "ConfigMap not found"
-[[ "$CM_NAME" =~ ^pgpilot-test-db-config-[0-9a-f]{10}$ ]] && ok "ConfigMap is named after its configuration" \
-  || fail "ConfigMap name: $CM_NAME"
-[[ -n "$DEP" ]] && ok "Deployment pgpilot-test-db created"        || fail "Deployment not found"
-[[ -n "$SVC" ]] && ok "Service pgpilot-test-db created"           || fail "Service not found"
+cleanup() {
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ "$FAIL" -gt 0 ]; then
+    diagnostics
+  fi
+  if [ "${#CREATED[@]}" -eq 0 ]; then
+    :
+  elif [ -n "${KEEP:-}" ]; then
+    info "KEEP is set: the namespaces ${CREATED[*]} are left as they are"
+  else
+    info "Cleaning up..."
+    k delete namespace "${CREATED[@]}" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  fi
+  echo
+  echo "Passed: ${PASS}, failed: ${FAIL}"
+  [ "$rc" -eq 0 ] && [ "$FAIL" -eq 0 ] || exit 1
+}
+trap cleanup EXIT
 
 # ---------------------------------------------------------------------------
-# 3. Verify ConfigMap content
+# 1. A database
 # ---------------------------------------------------------------------------
-info "Test 2: ConfigMap content"
-SOURCES=$(kubectl get configmap "$CM_NAME" -n "$TEST_NS" -o jsonpath='{.data.sources\.yaml}' 2>/dev/null || echo "")
-if echo "$SOURCES" | grep -q "pg.example.com:5432"; then
-  ok "sources.yaml contains host:port"
+info "Starting PostgreSQL with the test database of hack/testdb..."
+for ns in "$DATABASE_NS" "$MONITOR_NS"; do
+  k create namespace "$ns" >/dev/null
+  CREATED+=("$ns")
+done
+# The collector has to run where only restricted pods are admitted.
+k label --overwrite namespace "$MONITOR_NS" pod-security.kubernetes.io/enforce=restricted >/dev/null
+k create configmap testdb-init -n "$DATABASE_NS" \
+  --from-file=primary.sql=hack/testdb/init/primary.sql >/dev/null
+k apply -f "${MANIFESTS}/database.yaml" >/dev/null
+if k rollout status deployment/postgres -n "$DATABASE_NS" --timeout=5m >/dev/null; then
+  ok "PostgreSQL is ready"
 else
-  fail "sources.yaml missing host:port"
+  die "PostgreSQL did not become ready"
 fi
-if echo "$SOURCES" | grep -q "preset_metrics: basic"; then
-  ok "sources.yaml contains preset_metrics"
+
+# ---------------------------------------------------------------------------
+# 2. A monitor of it becomes Ready
+# ---------------------------------------------------------------------------
+info "Creating the library, the Secret and the monitor..."
+k apply -f "${MANIFESTS}/library.yaml" -f "${MANIFESTS}/monitor.yaml" >/dev/null
+if k wait "pgpilotmonitor/${MONITOR}" -n "$MONITOR_NS" --for=condition=Ready --timeout=5m >/dev/null; then
+  ok "the monitor is Ready"
 else
-  fail "sources.yaml missing preset_metrics"
+  die "the monitor did not become Ready"
 fi
-if echo "$SOURCES" | grep -q 'env: integration-test'; then
-  ok "sources.yaml contains custom_tags"
+
+pod="$(k get pgpilotmonitor "$MONITOR" -n "$MONITOR_NS" -o jsonpath='{.status.podName}')"
+phase="$(k get pod "$pod" -n "$MONITOR_NS" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+if [ -n "$pod" ] && [ "$phase" = "Running" ]; then
+  ok "its collector pod ${pod} runs, in a namespace that admits restricted pods only"
 else
-  fail "sources.yaml missing custom_tags"
+  fail "the monitor names the pod '${pod}', which is '${phase}'"
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Verify Deployment spec
+# 3. The measurements arrive at the Service
 # ---------------------------------------------------------------------------
-info "Test 3: Deployment spec"
-IMG=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || echo "")
-# The monitor names no image, so this is the operator's default: the pgwatch
-# release recorded next to the embedded metric registry.
-WANT_IMG="cybertecpostgresql/pgwatch:$(cat "$(dirname "$0")/../internal/builder/pgwatchdata/VERSION")"
-if [[ "$IMG" == "$WANT_IMG" ]]; then
-  ok "Deployment uses default pgwatch image ($IMG)"
+info "Waiting for the measurements at the Service..."
+if retry "$SERIES_TIMEOUT" has_series pgwatch_instance_up 1; then
+  ok "pgwatch_instance_up is 1: the collector reached the database"
 else
-  fail "Unexpected image: $IMG (want $WANT_IMG)"
+  fail "no pgwatch_instance_up of 1 for dbname=${MONITOR}, namespace=${MONITOR_NS}"
+  # What pgwatch serves for a database it could not connect to.
+  served="$(scrape || true)"
+  if grep -q "^pgwatch_instance_up{dbname=\"${MONITOR}\"} 0" <<< "$served"; then
+    info "the collector runs and cannot connect or log in to the database: see its log below"
+  fi
 fi
-
-# pgwatch's unauthenticated web UI / REST API must be off: it can be used to
-# read the database credentials of the pod.
-ARGS=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.template.spec.containers[0].args}' 2>/dev/null || echo "")
-if [[ "$ARGS" == *'"--web-disable=all"'* ]]; then
-  ok "pgwatch web server disabled (--web-disable=all)"
+# The test database starts with 100000 orders.
+if retry "$SERIES_TIMEOUT" has_series pgwatch_e2e_orders_total 1000; then
+  ok "the metric of the library is served: its SQL ran in the database"
 else
-  fail "pgwatch started without --web-disable=all: $ARGS"
+  fail "no pgwatch_e2e_orders_total: the metric of the library is not collected"
 fi
 
-HASH=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.template.metadata.annotations.pgpilot\.io/config-hash}' 2>/dev/null || echo "")
-if [[ -n "$HASH" && ${#HASH} -ge 20 ]]; then
-  ok "config-hash annotation present (${HASH:0:12}...)"
+# ---------------------------------------------------------------------------
+# 4. A change of the library reaches the collector
+# ---------------------------------------------------------------------------
+info "Adding a metric to the library..."
+k apply -f "${MANIFESTS}/library-with-users.yaml" >/dev/null
+if retry "$LIBRARY_TIMEOUT" has_series pgwatch_e2e_users_total 1000; then
+  ok "the new metric arrived without the monitor being touched"
 else
-  fail "config-hash annotation missing or too short: $HASH"
+  fail "no pgwatch_e2e_users_total: the changed library did not reach the collector"
 fi
 
-TEST_LABEL=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.template.metadata.labels.test-run}' 2>/dev/null || echo "")
-[[ "$TEST_LABEL" == "true" ]] && ok "podMetadata labels merged" || fail "podMetadata label missing"
-
-SCRAPE_ANN=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.template.metadata.annotations.prometheus\.io/scrape}' 2>/dev/null || echo "")
-[[ "$SCRAPE_ANN" == "true" ]] && ok "podMetadata annotations merged" || fail "podMetadata annotation missing"
-
 # ---------------------------------------------------------------------------
-# 5. Verify Service
+# 5. Nothing is left of a deleted monitor
 # ---------------------------------------------------------------------------
-info "Test 4: Service"
-SVC_PORT=$(kubectl get service pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.ports[0].port}' 2>/dev/null || echo "")
-[[ "$SVC_PORT" == "9187" ]] && ok "Service port 9187" || fail "Service port: $SVC_PORT"
-
-SVC_SELECTOR=$(kubectl get service pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.selector.app\.kubernetes\.io/instance}' 2>/dev/null || echo "")
-[[ "$SVC_SELECTOR" == "test-db" ]] && ok "Service selector matches monitor" || fail "Service selector: $SVC_SELECTOR"
-
-# ---------------------------------------------------------------------------
-# 6. Verify status conditions
-# ---------------------------------------------------------------------------
-info "Test 5: Status conditions"
-sleep 5
-
-CREDS_AVAILABLE=$(kubectl get pgpilotmonitor test-db -n "$TEST_NS" -o jsonpath='{.status.conditions[?(@.type=="CredentialsAvailable")].status}' 2>/dev/null || echo "")
-[[ "$CREDS_AVAILABLE" == "True" ]] && ok "CredentialsAvailable=True" || fail "CredentialsAvailable: $CREDS_AVAILABLE"
-
-CONFIG_GEN=$(kubectl get pgpilotmonitor test-db -n "$TEST_NS" -o jsonpath='{.status.conditions[?(@.type=="ConfigGenerated")].status}' 2>/dev/null || echo "")
-[[ "$CONFIG_GEN" == "True" ]] && ok "ConfigGenerated=True" || fail "ConfigGenerated: $CONFIG_GEN"
-
-FINALIZERS=$(kubectl get pgpilotmonitor test-db -n "$TEST_NS" -o jsonpath='{.metadata.finalizers}' 2>/dev/null || echo "?")
-[[ -z "$FINALIZERS" ]] && ok "No finalizer on the monitor" || fail "Finalizers: $FINALIZERS"
-
-OBS_GEN=$(kubectl get pgpilotmonitor test-db -n "$TEST_NS" -o jsonpath='{.status.observedGeneration}' 2>/dev/null || echo "0")
-[[ "$OBS_GEN" -ge 1 ]] && ok "observedGeneration >= 1" || fail "observedGeneration: $OBS_GEN"
-
-OWNER=$(kubectl get configmap "$CM_NAME" -n "$TEST_NS" -o jsonpath='{.metadata.ownerReferences[0].kind}' 2>/dev/null || echo "")
-[[ "$OWNER" == "PgpilotMonitor" ]] && ok "OwnerReference on ConfigMap" || fail "OwnerReference kind: $OWNER"
-
-# ---------------------------------------------------------------------------
-# 7. Config hash changes on spec update
-# ---------------------------------------------------------------------------
-info "Test 6: Config hash rollout on spec change"
-OLD_HASH="$HASH"
-kubectl patch pgpilotmonitor test-db -n "$TEST_NS" --type=merge \
-  -p '{"spec":{"metrics":{"preset":"exhaustive"}}}'
-sleep 5
-
-NEW_HASH=$(kubectl get deployment pgpilot-test-db -n "$TEST_NS" -o jsonpath='{.spec.template.metadata.annotations.pgpilot\.io/config-hash}' 2>/dev/null || echo "")
-if [[ -n "$NEW_HASH" && "$NEW_HASH" != "$OLD_HASH" ]]; then
-  ok "config-hash changed after spec update (${OLD_HASH:0:8} -> ${NEW_HASH:0:8})"
+info "Deleting the monitor..."
+[ -n "$(generated 2>/dev/null || true)" ] ||
+  fail "nothing carries the labels of a generated object: the check below would see nothing"
+k delete pgpilotmonitor "$MONITOR" -n "$MONITOR_NS" --timeout=1m >/dev/null
+if retry "$GONE_TIMEOUT" nothing_generated; then
+  ok "everything the monitor generated is gone"
 else
-  fail "config-hash did not change: old=$OLD_HASH new=$NEW_HASH"
+  fail "left behind: $(generated 2>&1 | tr '\n' ' ')"
 fi
-
-# ---------------------------------------------------------------------------
-# 8. PgpilotMetricLibrary reference
-# ---------------------------------------------------------------------------
-info "Test 7: PgpilotMetricLibrary reference"
-cat <<EOF | kubectl apply -f -
-apiVersion: pgpilot.io/v1
-kind: PgpilotMetricLibrary
-metadata:
-  name: test-lib
-  namespace: ${TEST_NS}
-spec:
-  metrics:
-    - name: custom_test_metric
-      sqls:
-        "13": "SELECT 1 AS val"
-      gauges: ["*"]
-EOF
-sleep 2
-
-kubectl patch pgpilotmonitor test-db -n "$TEST_NS" --type=merge \
-  -p '{"spec":{"metrics":{"fromLibraries":[{"name":"test-lib"}]}}}'
-sleep 5
-
-# The changed configuration is in another ConfigMap: ask the Deployment again.
-CM_NAME=$(mounted_configmap)
-METRICS_YAML=""
-if [[ -n "$CM_NAME" ]]; then
-  METRICS_YAML=$(kubectl get configmap "$CM_NAME" -n "$TEST_NS" -o jsonpath='{.data.metrics\.yaml}' 2>/dev/null || echo "")
-fi
-if echo "$METRICS_YAML" | grep -q "custom_test_metric"; then
-  ok "Library metrics merged into ConfigMap"
+if k get secret orders-credentials -n "$MONITOR_NS" >/dev/null 2>&1; then
+  ok "the credentials Secret, which is the user's, is still there"
 else
-  fail "Library metric not found in ConfigMap metrics.yaml"
+  fail "the credentials Secret went with the monitor"
 fi
-
-LIB_VALID=$(kubectl get pgpilotmetriclibrary test-lib -n "$TEST_NS" -o jsonpath='{.status.conditions[?(@.type=="Valid")].status}' 2>/dev/null || echo "")
-[[ "$LIB_VALID" == "True" ]] && ok "PgpilotMetricLibrary Valid=True" || fail "Library Valid: $LIB_VALID"
-
-# ---------------------------------------------------------------------------
-# 9. Missing Secret → Ready=False
-# ---------------------------------------------------------------------------
-info "Test 8: Missing Secret produces Ready=False"
-cat <<EOF | kubectl apply -f -
-apiVersion: pgpilot.io/v1
-kind: PgpilotMonitor
-metadata:
-  name: bad-secret-db
-  namespace: ${TEST_NS}
-spec:
-  database:
-    host: pg.example.com
-    database: testdb
-    credentialsSecret:
-      name: nonexistent-secret
-  metrics:
-    preset: basic
-  sinks:
-    prometheus:
-      enabled: true
-EOF
-sleep 10
-
-READY_STATUS=$(kubectl get pgpilotmonitor bad-secret-db -n "$TEST_NS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || echo "")
-READY_REASON=$(kubectl get pgpilotmonitor bad-secret-db -n "$TEST_NS" -o jsonpath='{.status.conditions[?(@.type=="Ready")].reason}' 2>/dev/null || echo "")
-[[ "$READY_STATUS" == "False" ]] && ok "Ready=False for missing secret" || fail "Ready status: $READY_STATUS"
-[[ "$READY_REASON" == "SecretNotFound" ]] && ok "Reason=SecretNotFound" || fail "Ready reason: $READY_REASON"
-
-# ---------------------------------------------------------------------------
-# Summary
-# ---------------------------------------------------------------------------
-echo ""
-echo "============================================"
-echo -e "Results: ${GREEN}${PASS} passed${NC}, ${RED}${FAIL} failed${NC}"
-echo "============================================"
-
-if [[ $FAIL -gt 0 ]]; then exit 1; fi

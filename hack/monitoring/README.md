@@ -30,6 +30,13 @@ hack/monitoring/setup.sh
 hack/monitoring/setup.sh teardown
 ```
 
+The script works on the cluster of the current kubectl context, says which
+one that is, and stays on it. It installs with settings for a test cluster
+(Grafana `admin`/`admin`, no Alertmanager, two days of retention), so it only
+works in a namespace `monitoring` that it created itself and marked as its
+own: where the namespace is there already it stops, and `teardown` deletes
+nothing but its own.
+
 ## What it does
 
 1. Adds the `prometheus-community` Helm repo (idempotent)
@@ -38,13 +45,21 @@ hack/monitoring/setup.sh teardown
    Prometheus see `ServiceMonitor`s in **any** namespace (the default chart
    uses a Helm-values-based selector that filters by `release` label)
 4. Restarts pgpilot-operator so it rediscovers the freshly-installed
-   `monitoring.coreos.com/v1` CRD and starts creating `ServiceMonitor`s
+   `monitoring.coreos.com/v1` CRD and starts creating `ServiceMonitor`s. The
+   operator is found by its labels, whichever way it was installed; where an
+   install renamed them, name them in `OPERATOR_SELECTOR`. Without an
+   operator the script stops and says so
 5. Port-forwards Grafana, imports `examples/grafana/pgpilot-overview.json`
 
 ## Dashboard
 
-The imported dashboard has five row-groups, all driven by labels our operator
-emits (`namespace`, `dbname`, `env`, `instance`, `table_name`, `query`, `locktype`):
+The imported dashboard has five row-groups. It selects by `namespace` and
+`dbname`, the two labels every series of a monitor carries (the namespace and
+the name of the monitor), and shows what pgwatch's metrics add: `table_name`,
+`query`, `locktype`. The monitors of the test rig also set the `customTags`
+`env` and `instance` (`hack/testdb/setup.sh`); the dashboard does not use
+them, and Prometheus stores the second as `exported_instance`, because
+`instance` is the label of the scrape target:
 
 - **Overview** — DB size, idle-in-transaction, xmin age, deadlocks
 - **Backends & Locks** — connection state over time, locks by type

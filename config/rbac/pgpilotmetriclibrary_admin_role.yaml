@@ -4,6 +4,10 @@
 # Grants full permissions ('*') over pgpilot.io.
 # This role is intended for users authorized to modify roles and bindings within the cluster,
 # enabling them to delegate specific permissions to other users or groups as needed.
+#
+# A metric library holds SQL that runs in the database of every monitor of
+# its namespace that lists it. Write access to libraries is permission to run
+# SQL there as the monitoring role. See docs/security.md.
 
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

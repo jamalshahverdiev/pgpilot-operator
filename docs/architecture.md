@@ -45,7 +45,7 @@ PgpilotMonitor CR
   └───────────────┘  └────────────────┘  └──────────┘  └────────────────┘
 ```
 
-All child resources have `OwnerReferences` pointing to the `PgpilotMonitor`, so garbage collection is automatic on deletion. The Service and the ServiceMonitor exist only while the monitor's Prometheus sink is on.
+All child resources have `OwnerReferences` pointing to the `PgpilotMonitor`, so garbage collection is automatic on deletion. The Service and the ServiceMonitor exist only while the monitor's Prometheus sink is on, the ServiceMonitor only while `spec.serviceMonitor.enabled` is not `false`.
 
 ## ConfigMap content
 
@@ -193,7 +193,32 @@ One Deployment with one replica runs pgwatch for a monitor.
   template names it in `cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes`,
   so that it does not keep the cluster autoscaler from removing a node.
 - **Image.** `spec.image`, with the operator's pgwatch release for whatever
-  is left unset; `spec.image.pullPolicy` is set on the container.
+  is left unset; `spec.image.pullPolicy` is set on the container. A monitor
+  names its image and the operator runs it, so permission to write a monitor
+  is permission to run any image in its namespace, unless the operator was
+  given a list of allowed repositories (`--allowed-image-repositories`,
+  `collector.allowedImageRepositories` in the chart). With one, the image has
+  to be of the operator's default repository or of a repository on the list.
+  What is judged is the reference the pod would name, repository and tag
+  together, read the way a container runtime reads it: a comparison of the
+  `repository` field with the list could be led astray by a tag that moves
+  the reference to another registry. Under a list the pod is given that
+  reference in full, with its registry: containerd reads a name without one
+  as Docker Hub's, CRI-O asks the registries of its configuration in turn,
+  and what is pulled has to be what was judged. A monitor that asks for an
+  image that is not allowed reports `ImageNotAllowed`, and nothing is rolled
+  out for it. The list is also held against a collector that is not being
+  replaced: where the reconcile of a monitor ends without writing its
+  Deployment (the image it asks for is refused, it is held up for another
+  reason, it is being deleted and held by a finalizer), the Deployment it has
+  is of an earlier spec, and is removed when it names an image that is not
+  allowed. Every other mistake in a monitor leaves the collector that runs
+  alone, because what runs is harmless; here it is what the list is there to
+  keep out. A Deployment that was just written is not judged again by what
+  the API server stored: an admission policy that rewrites images, to a
+  mirror say, would have the operator remove and recreate it without end.
+  Pods are not judged either, for the same reason, so a pod of an earlier
+  rollout that is stuck runs on until the rollout completes.
 - **Resources.** `spec.resources` as it is, see
   [crd-reference.md](crd-reference.md#specresources).
 
@@ -242,6 +267,10 @@ A ConfigMap is never changed in place. That is the point of the names:
   mounts.
 
 ## Credentials and what the operator reads
+
+What follows is how credentials reach the pod. What permission to write a
+monitor amounts to, and what the operator's own role is worth, is in
+[security.md](security.md).
 
 A monitor's credentials are either inline or in a Secret of the same namespace.
 For a Secret the operator only checks that it exists and has both keys, and
@@ -360,6 +389,8 @@ A namespace-scoped CR containing reusable metric definitions. It has its own con
 At startup, the operator checks (via discovery API) whether the `monitoring.coreos.com/v1` CRD exists, and logs the answer. If yes, it creates a `ServiceMonitor` for each `PgpilotMonitor` whose Prometheus sink is on, selecting the pgwatch Service. If the CRD is absent, no ServiceMonitor is created and no error is reported. If the question cannot be answered, the operator exits and is restarted.
 
 Should the CRD be removed while the operator runs, monitors keep being reconciled; each reports it in its `ServiceMonitorApplied` condition.
+
+`spec.serviceMonitor` sets the scrape interval and timeout and the labels of the ServiceMonitor, and turns it off for a monitor that is scraped another way. A timeout longer than the interval is refused by the API server and, for a default timeout above a short interval, shortened by the operator: Prometheus would refuse the whole ServiceMonitor for it.
 
 ## Deletion
 

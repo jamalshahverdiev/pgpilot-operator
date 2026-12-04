@@ -1,3 +1,17 @@
+{{- $replicas := include "pgpilot-operator.wholeNumber" (dict "value" .Values.replicaCount "name" "replicaCount" "min" 0 "max" 100) | int }}
+{{- if and (gt $replicas 1) (not .Values.leaderElection.enabled) }}
+{{- fail "replicaCount above 1 needs leaderElection.enabled=true: without leader election every operator pod works on every monitor at the same time" }}
+{{- end }}
+{{- $healthPort := include "pgpilot-operator.healthPort" . | int }}
+{{- $metricsEnabled := .Values.metrics.enabled }}
+{{- $metricsSecure := include "pgpilot-operator.metricsSecure" . }}
+{{- $metricsCert := toString (dig "certSecretName" "" .Values.metrics) }}
+{{- if and $metricsCert (not $metricsSecure) }}
+{{- fail "metrics.certSecretName is the certificate of the HTTPS metrics endpoint: it needs metrics.enabled=true and metrics.secure=true" }}
+{{- end }}
+{{- if and $metricsEnabled (eq $healthPort 8443) }}
+{{- fail "healthProbe.port 8443 is the port of the metrics endpoint: choose another, or set metrics.enabled=false" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,7 +21,7 @@ metadata:
     control-plane: controller-manager
     {{- include "pgpilot-operator.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.replicaCount }}
+  replicas: {{ $replicas }}
   {{- if not .Values.leaderElection.enabled }}
   # Without leader election nothing keeps two operator pods from working at
   # the same time, and a rolling update runs the old and the new one side by
@@ -21,11 +35,12 @@ spec:
       {{- include "pgpilot-operator.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      {{- /* The chart's own keys win over podAnnotations and podLabels. */}}
       annotations:
-        kubectl.kubernetes.io/default-container: manager
+        {{- merge (dict "kubectl.kubernetes.io/default-container" "manager") (.Values.podAnnotations | default dict) | toYaml | nindent 8 }}
       labels:
-        control-plane: controller-manager
-        {{- include "pgpilot-operator.selectorLabels" . | nindent 8 }}
+        {{- $ownLabels := merge (dict "control-plane" "controller-manager") (include "pgpilot-operator.selectorLabels" . | fromYaml) }}
+        {{- merge $ownLabels (.Values.podLabels | default dict) | toYaml | nindent 8 }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -45,9 +60,21 @@ spec:
             {{- if .Values.leaderElection.enabled }}
             - --leader-elect
             {{- end }}
-            - --health-probe-bind-address={{ .Values.healthProbe.bindAddress }}
-            {{- with .Values.credentials.recheckInterval }}
+            - --health-probe-bind-address=:{{ $healthPort }}
+            {{- with dig "recheckInterval" "" (.Values.credentials | default dict) }}
             - --credentials-recheck-interval={{ . }}
+            {{- end }}
+            {{- $allowedRepositories := dig "allowedImageRepositories" (list) (.Values.collector | default dict) }}
+            {{- if not (kindIs "slice" $allowedRepositories) }}
+            {{- fail (printf "collector.allowedImageRepositories must be a list of repositories, got %v" $allowedRepositories) }}
+            {{- end }}
+            {{- range $allowedRepositories }}
+            {{- if or (not (kindIs "string" .)) (contains "," .) (regexMatch "\\s" .) (eq . "") }}
+            {{- fail (printf "collector.allowedImageRepositories: %q is not a repository" (toString .)) }}
+            {{- end }}
+            {{- end }}
+            {{- with $allowedRepositories }}
+            - --allowed-image-repositories={{ join "," . }}
             {{- end }}
             {{- /* A number from a values file, --set-json or the stored values of a
                    release is a float, which prints as 1.00068e+09. */}}
@@ -69,35 +96,110 @@ spec:
             {{- else if ne $storedImageTag "true" }}
             {{- fail (printf "migrations.storedImageTag must be true or false, got %q" $storedImageTag) }}
             {{- end }}
-            {{- if .Values.metrics.enabled }}
+            {{- if $metricsEnabled }}
             - --metrics-bind-address=:8443
+            - --metrics-secure={{ if $metricsSecure }}true{{ else }}false{{ end }}
+            {{- if $metricsCert }}
+            - --metrics-cert-path=/tmp/k8s-metrics-server/metrics-certs
+            {{- end }}
             {{- else }}
             - --metrics-bind-address=0
             {{- end }}
-            {{- if .Values.metrics.secure }}
-            - --metrics-secure=true
-            {{- else }}
-            - --metrics-secure=false
+            {{- $log := .Values.log | default dict }}
+            {{- with toString (dig "level" "" $log) }}
+            {{- if not (regexMatch "^(debug|info|error|[1-9][0-9]?)$" .) }}
+            {{- fail (printf "log.level must be debug, info, error or a verbosity from 1 to 99, got %q" .) }}
             {{- end }}
-          ports: []
+            - --zap-log-level={{ . }}
+            {{- end }}
+            {{- with toString (dig "format" "" $log) }}
+            {{- if not (has . (list "json" "console")) }}
+            {{- fail (printf "log.format must be json or console, got %q" .) }}
+            {{- end }}
+            - --zap-encoder={{ . }}
+            {{- end }}
+            {{- $extraArgs := .Values.extraArgs | default list }}
+            {{- if not (kindIs "slice" $extraArgs) }}
+            {{- fail (printf "extraArgs must be a list of arguments, got %v" $extraArgs) }}
+            {{- end }}
+            {{- /* The flags the chart writes from its own values. Go takes the
+                   last of a repeated flag: given again here, one of them would
+                   change what the operator does and leave the guards above,
+                   the Service, the roles and the probes as they were. */}}
+            {{- $ownFlags := dict
+                  "leader-elect" "leaderElection.enabled"
+                  "health-probe-bind-address" "healthProbe.port"
+                  "metrics-bind-address" "metrics.enabled"
+                  "metrics-secure" "metrics.secure"
+                  "metrics-cert-path" "metrics.certSecretName"
+                  "metrics-cert-name" "metrics.certSecretName, a Secret with the keys tls.crt and tls.key"
+                  "metrics-cert-key" "metrics.certSecretName, a Secret with the keys tls.crt and tls.key"
+                  "credentials-recheck-interval" "credentials.recheckInterval"
+                  "allowed-image-repositories" "collector.allowedImageRepositories"
+                  "collector-run-as-user" "collector.runAsUser"
+                  "migrate-stored-image-tag" "migrations.storedImageTag"
+                  "zap-log-level" "log.level"
+                  "zap-encoder" "log.format" }}
+            {{- range $extraArgs }}
+            {{- if or (not (kindIs "string" .)) (not (hasPrefix "-" .)) }}
+            {{- fail (printf "extraArgs: %q is not a flag of the operator; write each as a string that starts with a dash" (toString .)) }}
+            {{- end }}
+            {{- $flag := regexFind "^[^=]+" . | trimPrefix "-" | trimPrefix "-" }}
+            {{- if hasKey $ownFlags $flag }}
+            {{- fail (printf "extraArgs: %q is a flag the chart sets itself; use %s" . (get $ownFlags $flag)) }}
+            {{- end }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- with .Values.extraEnv }}
+          env:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: health
+              containerPort: {{ $healthPort }}
+              protocol: TCP
+            {{- if $metricsEnabled }}
+            - name: metrics
+              containerPort: 8443
+              protocol: TCP
+            {{- end }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           livenessProbe:
             httpGet:
               path: /healthz
-              port: 8081
+              port: health
             initialDelaySeconds: 15
             periodSeconds: 20
           readinessProbe:
             httpGet:
               path: /readyz
-              port: 8081
+              port: health
             initialDelaySeconds: 5
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          volumeMounts: []
-      volumes: []
+          {{- if $metricsCert }}
+          volumeMounts:
+            - name: metrics-certs
+              mountPath: /tmp/k8s-metrics-server/metrics-certs
+              readOnly: true
+          {{- end }}
+      {{- if $metricsCert }}
+      volumes:
+        - name: metrics-certs
+          secret:
+            secretName: {{ $metricsCert | quote }}
+            # The two files the operator serves. Named, so that a Secret
+            # without them keeps the pod from starting, with an event that
+            # says which key is missing: given a directory without them the
+            # operator would serve a self-signed certificate and say nothing.
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+      {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

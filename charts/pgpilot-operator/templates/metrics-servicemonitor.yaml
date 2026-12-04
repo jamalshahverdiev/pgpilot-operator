@@ -1,0 +1,44 @@
+{{- $serviceMonitor := dig "serviceMonitor" (dict) .Values.metrics }}
+{{- if include "pgpilot-operator.switch" (dict "value" (dig "enabled" false $serviceMonitor) "name" "metrics.serviceMonitor.enabled") }}
+{{- if not .Values.metrics.enabled }}
+{{- fail "metrics.serviceMonitor.enabled needs metrics.enabled=true: there is no endpoint to scrape" }}
+{{- end }}
+{{- $secure := include "pgpilot-operator.metricsSecure" . }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "pgpilot-operator.metricsServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- /* The chart's own labels win over metrics.serviceMonitor.labels. */}}
+    {{- $ownLabels := merge (dict "control-plane" "controller-manager") (include "pgpilot-operator.labels" . | fromYaml) }}
+    {{- merge $ownLabels (dig "labels" (dict) $serviceMonitor) | toYaml | nindent 4 }}
+spec:
+  endpoints:
+    - port: {{ if $secure }}https{{ else }}http{{ end }}
+      path: /metrics
+      scheme: {{ if $secure }}https{{ else }}http{{ end }}
+      {{- with dig "interval" "" $serviceMonitor }}
+      interval: {{ . | quote }}
+      {{- end }}
+      {{- with dig "scrapeTimeout" "" $serviceMonitor }}
+      scrapeTimeout: {{ . | quote }}
+      {{- end }}
+      {{- if $secure }}
+      # The scraper presents the token of its own ServiceAccount, which has
+      # to be bound to the ClusterRole {{ include "pgpilot-operator.fullname" . }}-metrics-reader.
+      bearerTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+      tlsConfig:
+        {{- /* Not a default of values.yaml: Helm would merge it into the
+               settings of the user, and leave the check off. */}}
+        {{- toYaml (dig "tlsConfig" (dict) $serviceMonitor | default (dict "insecureSkipVerify" true)) | nindent 8 }}
+      {{- end }}
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      control-plane: controller-manager
+      {{- include "pgpilot-operator.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: metrics
+{{- end }}

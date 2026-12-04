@@ -64,7 +64,8 @@ const (
 	conditionConfigGenerated = "ConfigGenerated"
 	// conditionServiceMonitor reports whether the ServiceMonitor is in
 	// place. Only monitors that are to have one carry it: the operator found
-	// the ServiceMonitor CRD when it started and the Prometheus sink is on.
+	// the ServiceMonitor CRD when it started, the Prometheus sink is on and
+	// spec.serviceMonitor.enabled is not false.
 	conditionServiceMonitor = "ServiceMonitorApplied"
 	// reasonServiceMonitorAPIMissing: the cluster stopped serving
 	// ServiceMonitors while the operator ran.
@@ -76,6 +77,9 @@ const (
 	// ServiceMonitor of a monitor is deleted because its Prometheus sink was
 	// turned off.
 	eventScrapeTargetRemoved = "ScrapeTargetRemoved"
+	// eventCollectorRemoved is recorded when the Deployment of a monitor is
+	// removed because its image is not one the operator is allowed to run.
+	eventCollectorRemoved = "CollectorRemoved"
 	// eventConfigMapRemoved is recorded when the ConfigMap of an earlier
 	// configuration is removed, once no pod reads it any more.
 	eventConfigMapRemoved = "ConfigMapRemoved"
@@ -120,6 +124,10 @@ type PgpilotMonitorReconciler struct {
 	// CredentialsRetry is how long to wait before looking again for a Secret
 	// that is missing or lacks a key. Zero means thirty seconds.
 	CredentialsRetry time.Duration
+
+	// ImagePolicy says which images a collector may run. The zero value
+	// allows all of them.
+	ImagePolicy builder.ImagePolicy
 
 	// CollectorRunAsUser is the user of the pgwatch container: a setting
 	// of the operator, not of a monitor, because who may run as what is a
@@ -195,14 +203,57 @@ func (r *PgpilotMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		if err := r.releaseFinalizer(ctx, &monitor); err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
 		}
-		return ctrl.Result{}, nil
+		// A monitor that someone else's finalizer holds keeps its collector
+		// for as long as it is held. One that names an image the operator
+		// may not run goes now.
+		_, err := r.removeCollectorOfAForbiddenImage(ctx, &monitor)
+		return ctrl.Result{}, err
 	}
 
 	// The status is worked out in memory and written once, in finish; stored
 	// is what it is compared with.
 	stored := monitor.DeepCopy()
 	status := newMonitorStatus(&monitor)
-	return r.finish(ctx, stored, status, r.sync(ctx, status))
+	out := r.sync(ctx, status)
+	return r.finish(ctx, stored, status, r.holdLeftoverCollectorToImagePolicy(ctx, status, out))
+}
+
+// holdLeftoverCollectorToImagePolicy looks, under a list of allowed
+// repositories, at the collector of a monitor whose reconcile ended without
+// writing its Deployment: a monitor that asks for an image that is not
+// allowed, and one that is held up for any other reason. What that Deployment
+// names is not what the monitor asks for now, but what it asked for at some
+// earlier time, perhaps before there was a list.
+//
+// A Deployment that was written in this reconcile is not looked at. It names
+// what the monitor asks for, which was judged; and if something in the
+// cluster rewrites the images of Deployments when they are admitted, a
+// mirror for example, judging what came out of that would remove and
+// recreate the Deployment at every reconcile.
+func (r *PgpilotMonitorReconciler) holdLeftoverCollectorToImagePolicy(
+	ctx context.Context, status *monitorStatus, out outcome,
+) outcome {
+	if !r.ImagePolicy.Restricts() || status.collectorApplied {
+		return out
+	}
+	collector, err := r.removeCollectorOfAForbiddenImage(ctx, status.monitor)
+	if err != nil {
+		// Still there, and naming what it must not: the operator's to
+		// try again, whatever else the reconcile ended with.
+		out.err = errors.Join(out.err, err)
+		return out
+	}
+	// The pods of a Deployment that is gone take a moment to go, and
+	// status.podName names one until they have. Nothing else would bring
+	// the operator back to a monitor that waits for its spec to change.
+	if collector == collectorGone && out.err == nil {
+		if pods, known := r.collectorPods(ctx, status); known && runningPodName(pods) != "" {
+			if out.requeueAfter == 0 || out.requeueAfter > notReadyRequeue {
+				out.requeueAfter = notReadyRequeue
+			}
+		}
+	}
+	return out
 }
 
 // sync brings the generated objects in line with the monitor's spec and
@@ -217,6 +268,17 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 	if err := builder.ValidateMonitorName(monitor.Name); err != nil {
 		status.set(conditionConfigGenerated, metav1.ConditionFalse, reasonInvalidName, err.Error())
 		return outcome{reason: reasonInvalidName, message: err.Error()}
+	}
+
+	// --- The image has to be one the operator is allowed to run. ---
+	// What the monitor asks for; a collector it still has from before is
+	// looked at once the reconcile has ended (Reconcile).
+	image, err := r.ImagePolicy.Check(monitor)
+	if err != nil {
+		message := err.Error() + ". Nothing is rolled out for this monitor until spec.image names an image " +
+			"of one of them, or none at all; a collector that names an image that is not allowed is removed"
+		status.set(conditionConfigGenerated, metav1.ConditionFalse, reasonImageNotAllowed, message)
+		return outcome{reason: reasonImageNotAllowed, message: message}
 	}
 
 	// A collector without a sink exits as soon as it starts. The API server
@@ -305,10 +367,11 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 	deployment := builder.BuildDeployment(monitor, merged, builder.PodTemplateVersions{
 		Config:      configHash,
 		Credentials: creds.version,
-	}, builder.RunAsUser(r.CollectorRunAsUser.RunAsUserIn(monitor.Namespace)))
+	}, builder.RunAsUser(r.CollectorRunAsUser.RunAsUserIn(monitor.Namespace)), builder.Image(image))
 	if stop := r.apply(ctx, monitor, deployment); stop != nil {
 		return *stop
 	}
+	status.collectorApplied = true
 
 	// --- Step 6: Service and ServiceMonitor, for the Prometheus sink. ---
 	if stop := r.syncScrapeTargets(ctx, status); stop != nil {
@@ -408,6 +471,72 @@ func (r *PgpilotMonitorReconciler) removeEarlierConfigMaps(
 	return errors.Join(failed...)
 }
 
+// leftoverCollector says what became of the Deployment of a monitor that was
+// held against the list of allowed repositories.
+type leftoverCollector int
+
+const (
+	// collectorKept: it is there, and names nothing that is refused; or
+	// there is no list, or the Deployment of that name is someone else's.
+	collectorKept leftoverCollector = iota
+	// collectorGone: the monitor has none, now or any more.
+	collectorGone
+)
+
+// removeCollectorOfAForbiddenImage removes the Deployment of the monitor
+// when it names an image the operator may not run, in a container or an init
+// container. Every other mistake in a monitor leaves its collector as it is,
+// because what runs is harmless; this is what the list is there to keep out,
+// whether the monitor changed or the list did.
+//
+// Without a list it does nothing and does not look. What is judged is the
+// pod template of the Deployment. A pod of an earlier template that still
+// runs because the rollout to the current one is stuck is not looked at: the
+// operator does not read ReplicaSets, and the images of pods are what
+// admission made of them.
+func (r *PgpilotMonitorReconciler) removeCollectorOfAForbiddenImage(
+	ctx context.Context,
+	monitor *pgpilotv1.PgpilotMonitor,
+) (leftoverCollector, error) {
+	if !r.ImagePolicy.Restricts() {
+		return collectorKept, nil
+	}
+	collector := &appsv1.Deployment{}
+	collector.Name, collector.Namespace = builder.ResourceName(monitor.Name), monitor.Namespace
+	err := r.Get(ctx, client.ObjectKeyFromObject(collector), collector)
+	switch {
+	case apierrors.IsNotFound(err):
+		return collectorGone, nil
+	case err != nil:
+		return collectorKept, fmt.Errorf("look for deployment %s, to hold it to the allowed image repositories: %w",
+			collector.Name, err)
+	case !metav1.IsControlledBy(collector, monitor):
+		// Someone else's, under the name: not the monitor's collector, and
+		// not the operator's to judge.
+		return collectorKept, nil
+	}
+	pod := collector.Spec.Template.Spec
+	forbidden := false
+	for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
+		if _, refused := r.ImagePolicy.Allows(container.Image); refused != nil {
+			forbidden = true
+		}
+	}
+	if !forbidden {
+		return collectorKept, nil
+	}
+	// The object as it is sent has to say what it is: remove reads the
+	// kind from it, and a read from the cache leaves it out.
+	collector.APIVersion, collector.Kind = "apps/v1", "Deployment"
+	if stop := r.remove(ctx, monitor, collector, removal{
+		event: eventCollectorRemoved,
+		why:   "it names an image that is not of a repository the operator is allowed to run",
+	}); stop != nil {
+		return collectorKept, stop.err
+	}
+	return collectorGone, nil
+}
+
 // nextLookAtAHealthyMonitor says when a monitor whose collector runs is to be
 // reconciled again without anything having changed; zero for never.
 func (r *PgpilotMonitorReconciler) nextLookAtAHealthyMonitor(
@@ -463,6 +592,12 @@ func (r *PgpilotMonitorReconciler) syncScrapeTargets(ctx context.Context, status
 	if !r.ServiceMonitorEnabled {
 		status.drop(conditionServiceMonitor)
 		return nil
+	}
+	if !builder.ServiceMonitorWanted(monitor) {
+		status.drop(conditionServiceMonitor)
+		return r.remove(ctx, monitor, serviceMonitor, removal{
+			event: eventScrapeTargetRemoved, why: "spec.serviceMonitor.enabled is false",
+		})
 	}
 	err := r.write(ctx, monitor, serviceMonitor)
 	if apiIsGone(err) {

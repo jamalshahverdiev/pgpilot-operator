@@ -8,6 +8,9 @@
 
 One PgpilotMonitor creates one pgwatch pod that monitors a single PostgreSQL database.
 
+A monitor decides what runs in its namespace and which Secrets that reads:
+[security.md](security.md) says what permission to write one amounts to.
+
 Keep `metadata.name` to at most 55 characters and without dots: the generated
 Deployment and Service are named `pgpilot-<name>`, and a Service
 name has to be a DNS label of at most 63 characters. A longer or dotted name
@@ -113,7 +116,7 @@ gives a Prometheus endpoint on port 9187. To use the gRPC sink alone, set
 | `prometheus.enabled` | bool | no | `true` | Enable Prometheus /metrics endpoint. With `false` the monitor has no Service and no ServiceMonitor, and its pod has no port and no probes: nothing listens in it. Such a pod counts as available once it has run for a minute, which is longer than pgwatch waits for a receiver that does not answer |
 | `prometheus.port` | int32 | no | `9187` | Port for /metrics (1-65535) |
 | `grpc.enabled` | bool | no | `false` | Enable gRPC sink |
-| `grpc.endpoint` | string | when enabled | | gRPC receiver host:port, no whitespace, max 512 chars |
+| `grpc.endpoint` | string | when enabled | | gRPC receiver host:port, no whitespace, max 512 chars. pgwatch takes credentials for the receiver from the address (`user:password@host:port`); written there they are readable in the monitor and in the arguments of the pod, see [security.md](security.md#who-can-read-what-a-monitor-holds) |
 | `grpc.tls.caSecretRef` | string | no | | Name of a Secret in the monitor's namespace with, under the key `ca.crt`, the certificate authority the receiver's certificate has to be signed by. Naming it is what turns TLS on: the collector then refuses a receiver that authority did not sign for, or whose certificate is not for the host in `endpoint`. Without it the connection is plaintext, and a receiver that only speaks TLS makes the collector exit at once. The Secret is checked and followed like those of `spec.database.tls`. The API server takes any value here, because the field was stored before it had a meaning; one that is not the name of a Secret is reported as `SecretNotFound`. An `sslrootca` parameter in `endpoint`, the way to name an authority before this field worked, gives way to the Secret |
 
 #### Presets
@@ -163,6 +166,12 @@ spec:
 How much memory a collector needs grows with the number of tables, indexes and
 statements the preset reports on; watch it before settling on a limit.
 
+`claims`, the third field of `ResourceRequirements`, cannot be used: it refers
+to resource claims of the pod, and the collector pod has none. A monitor that
+sets it reports `ApplyRejected`; on a cluster where resource claims are not
+turned on, as on Kubernetes 1.28 and 1.30, the API server drops the field
+without a word instead.
+
 ### spec.image
 
 | Field | Type | Required | Default | Description |
@@ -171,6 +180,12 @@ statements the preset reports on; watch it before settling on a limit.
 | `tag` | string | no | `6.2.0` | Image tag. Leave unset to run the pgwatch release the operator is built for |
 | `pullPolicy` | enum | no | `IfNotPresent` | `Always`, `IfNotPresent`, `Never`. Set on the pgwatch container as it is; the default also holds for the tag `latest`, which Kubernetes would otherwise pull at every start |
 | `pullSecrets` | []object | no | | Secrets in the monitor's namespace with credentials for the image's registry, each as `- name: <secret>` (type `kubernetes.io/dockerconfigjson`). At most 8, each once. The kubelet reads them; the operator does not, and does not check that they exist: a missing one shows as `ImagePullBackOff` when the image cannot be pulled without it |
+
+An operator started with a list of allowed repositories
+(`collector.allowedImageRepositories` in the chart) runs only images of
+those and of its default repository. A monitor that names another reports
+`ImageNotAllowed` and nothing is rolled out for it; a collector that names
+such an image is removed. See [troubleshooting](troubleshooting.md#imagenotallowed).
 
 The defaults of `repository` and `tag` are applied by the operator when it
 builds the collector pod; they are not written into the object. A monitor that
@@ -182,6 +197,20 @@ is only needed to hold a monitor back. A monitor that only names a preset then
 runs on the metric definitions of that release; one that combines a preset
 with metrics of its own is handed the definitions of the operator's default
 release whatever its tag (see [architecture.md](architecture.md#metricsyaml)).
+
+### spec.serviceMonitor
+
+How the ServiceMonitor of the monitor is generated. It has one only where the
+cluster serves the ServiceMonitor API of the prometheus-operator and the
+monitor's Prometheus sink is on; see
+[observability.md](observability.md#servicemonitor-prometheus-operator).
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `enabled` | bool | no | `true` | Whether a ServiceMonitor is generated. `false` removes the one the monitor has |
+| `interval` | duration | no | `30s` | How often Prometheus scrapes the collector, as a Go duration (`15s`, `1m`); 1s to 5m. Prometheus returns a series for five minutes after its last sample, so a longer interval would leave gaps in every series |
+| `scrapeTimeout` | duration | no | `10s` | How long Prometheus waits for an answer; 1s to 5m and not longer than `interval`. Unset, it is 10s, or the interval where that is shorter |
+| `labels` | map[string]string | no | | Labels of the ServiceMonitor, on top of those of `spec.serviceMetadata.labels`, which it also carries. Valid label keys and values, not under `pgpilot.io/`; max 32 |
 
 ### spec.scheduling
 
@@ -297,7 +326,7 @@ such as `app.kubernetes.io/part-of`, are yours to set.
 | `podName` | string | Name of a pgwatch pod that runs now: a ready one if there is one, otherwise the newest. Empty when none runs |
 | `observedGeneration` | int64 | The `.metadata.generation` the status describes. Written on every reconcile, also when the spec could not be applied; the `Ready` condition tells which |
 | `lastReconciled` | timestamp | When the operator last changed the status. Not a heartbeat: a reconcile that finds nothing new writes nothing |
-| `configHash` | string | SHA-256 of the rendered `sources.yaml` + `metrics.yaml`. Changes whenever the underlying pgwatch Deployment is (or is about to be) rolled — useful for external tools tracking rollouts. Its first ten characters end the name of the ConfigMap that holds this configuration, `pgpilot-<name>-config-<hash>` |
+| `configHash` | string | SHA-256 of the rendered `sources.yaml` + `metrics.yaml`. A change of it means the collector pod is replaced. The reverse does not hold: a changed image, metrics port (`spec.sinks.prometheus.port`), resources, credentials Secret or pod metadata replaces the pod under the same hash, so it is not a counter of rollouts; for those, watch the `Ready` condition and `podName`. Its first ten characters end the name of the ConfigMap that holds this configuration, `pgpilot-<name>-config-<hash>` |
 | `conditions` | []Condition | `Ready` (its reason says what is in the way, see [troubleshooting](troubleshooting.md#monitor-stuck-in-readyfalse)), `ConfigGenerated` (`Unknown` when the reconcile did not get as far as rendering the configuration), `CredentialsAvailable` (credentials are configured and, for a Secret, both keys have a value; not a connectivity check), `ServiceMonitorApplied` (only on monitors that are to have a ServiceMonitor: the operator found the prometheus-operator API when it started and the Prometheus sink is on) |
 
 A monitor's name has to fit the objects generated from it: at most 55

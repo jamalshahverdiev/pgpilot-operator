@@ -227,6 +227,8 @@ var _ = Describe("Manager", Ordered, func() {
 			// +kubebuilder:scaffold:e2e-metrics-webhooks-readiness
 
 			By("creating the curl-metrics pod to access the metrics endpoint")
+			curl := fmt.Sprintf("curl -sk -o /dev/null -w 'HTTP %%{http_code}' -H 'Authorization: Bearer %s' "+
+				"https://%s.%s.svc.cluster.local:8443/metrics", token, metricsServiceName, namespace)
 			cmd = exec.Command("kubectl", "run", "curl-metrics", "--restart=Never",
 				"--namespace", namespace,
 				"--image="+curlImage,
@@ -237,7 +239,7 @@ var _ = Describe("Manager", Ordered, func() {
 							"name": "curl",
 							"image": "%s",
 							"command": ["/bin/sh", "-c"],
-							"args": ["curl -v -k -H 'Authorization: Bearer %s' https://%s.%s.svc.cluster.local:8443/metrics"],
+							"args": [%q],
 							"securityContext": {
 								"readOnlyRootFilesystem": true,
 								"allowPrivilegeEscalation": false,
@@ -253,9 +255,11 @@ var _ = Describe("Manager", Ordered, func() {
 						}],
 						"serviceAccountName": "%s"
 					}
-				}`, curlImage, token, metricsServiceName, namespace, serviceAccountName))
-			_, err = utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to create curl-metrics pod")
+				}`, curlImage, curl, serviceAccountName))
+			// Not through utils.Run, which writes the command, and with it
+			// the token, into the log of the suite.
+			created, err := cmd.CombinedOutput()
+			Expect(err).NotTo(HaveOccurred(), "Failed to create curl-metrics pod: %s", created)
 
 			By("waiting for the curl-metrics pod to complete.")
 			verifyCurlUp := func(g Gomega) {
@@ -273,22 +277,24 @@ var _ = Describe("Manager", Ordered, func() {
 				metricsOutput, err := getMetricsOutput()
 				g.Expect(err).NotTo(HaveOccurred(), "Failed to retrieve logs from curl pod")
 				g.Expect(metricsOutput).NotTo(BeEmpty())
-				g.Expect(metricsOutput).To(ContainSubstring("< HTTP/1.1 200 OK"))
+				// The status alone: with -v curl would write the token it
+				// presents into the log of the pod.
+				g.Expect(metricsOutput).To(ContainSubstring("HTTP 200"))
 			}
 			Eventually(verifyMetricsAvailable, 2*time.Minute).Should(Succeed())
 		})
 
 		// +kubebuilder:scaffold:e2e-webhooks-checks
+	})
 
-		// TODO: Customize the e2e test suite with scenarios specific to your project.
-		// Consider applying sample/CR(s) and check their status and/or verifying
-		// the reconciliation by using the metrics, i.e.:
-		// metricsOutput, err := getMetricsOutput()
-		// Expect(err).NotTo(HaveOccurred(), "Failed to retrieve logs from curl pod")
-		// Expect(metricsOutput).To(ContainSubstring(
-		//    fmt.Sprintf(`controller_runtime_reconcile_total{controller="%s",result="success"} 1`,
-		//    strings.ToLower(<Kind>),
-		// ))
+	// The operator at work: a monitor of a PostgreSQL that runs in the
+	// cluster, up to the measurements at its Service (monitor_test.go).
+	Context("A PgpilotMonitor of a real database", monitorOfARealDatabase)
+
+	// After everything above: what the role of the install does not allow
+	// shows in the log of the operator, and nowhere else.
+	It("was refused nothing by the API server", func() {
+		expectNoRefusals("deployment/pgpilot-operator-controller-manager", namespace)
 	})
 })
 

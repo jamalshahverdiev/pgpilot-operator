@@ -12,7 +12,8 @@
 # Metrics to watch:
 #   pgwatch_table_stats_seq_scan{table_name="users"}               — climbs
 #   pgwatch_table_stats_seq_scan{table_name="orders"}              — climbs
-#   pgwatch_backends_longest_query_seconds                         — spikes
+#   pgwatch_backends_idleintransaction                             — >= 1 (the snapshot holder; it runs no query)
+#   pgwatch_backends_longest_tx_seconds                            — grows to SNAPSHOT_SECS
 #   pgwatch_backends_max_xmin_age_tx                               — grows
 #   pgwatch_stat_statements_rows{query~="SELECT .* FROM orders.*JOIN.*"} — climbs
 #   pgwatch_db_stats_blks_read                                     — climbs (cache misses)
@@ -30,22 +31,31 @@ psql() { command psql -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 "$@"; }
 
 echo "[stress-planner] starting patterns against ${HOST}/${DB}"
 
-# Pattern 3: long-running read transaction pinning xmin.
+# Pattern 3: long-running read transaction pinning xmin. One after the
+# other, for as long as the scenario runs: a single holder would let go
+# after SNAPSHOT_SECS while the rest of the script went on.
 (
-    # \! sleep so the backend stays idle-in-transaction after the count(*)
-    # instead of being 'active' via pg_sleep().
-    psql <<SQL
+    while true; do
+        # \! sleep so the backend stays idle-in-transaction after the
+        # count(*) instead of being 'active' via pg_sleep().
+        # A psql that fails (the database restarts, the connection is cut)
+        # must not end the loop: under `set -e` it would, without a word.
+        psql <<SQL || sleep 5
 BEGIN ISOLATION LEVEL REPEATABLE READ;
 SELECT count(*) FROM orders;
 \! sleep ${SNAPSHOT_SECS}
 ROLLBACK;
 SQL
+    done
 ) >/dev/null 2>&1 &
 SNAP_PID=$!
 
 cleanup() {
     echo "[stress-planner] stopping snapshot holder (pid ${SNAP_PID})"
-    kill $SNAP_PID 2>/dev/null || true
+    # The loop, and the psql it is waiting in: ending the session is what
+    # lets go of the snapshot.
+    pkill -P "$SNAP_PID" 2>/dev/null || true
+    kill "$SNAP_PID" 2>/dev/null || true
     exit 0
 }
 trap cleanup INT TERM

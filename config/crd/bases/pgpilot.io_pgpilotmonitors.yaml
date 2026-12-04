@@ -2000,6 +2000,75 @@ spec:
                     - message: label keys under pgpilot.io/ are reserved for the operator
                       rule: '!self.exists(k, k.startsWith(''pgpilot.io/''))'
                 type: object
+              serviceMonitor:
+                description: |-
+                  serviceMonitor sets how the ServiceMonitor of the monitor is
+                  generated: whether at all, how often it is scraped, and the labels a
+                  Prometheus selects it by.
+                properties:
+                  enabled:
+                    default: true
+                    description: |-
+                      enabled says whether a ServiceMonitor is generated at all. Turn it
+                      off where the collector is scraped another way, by pod or Service
+                      annotations for example: a Prometheus that also selects the
+                      ServiceMonitor would scrape every series twice.
+                    type: boolean
+                  interval:
+                    description: |-
+                      interval is how often Prometheus scrapes the collector, as a Go
+                      duration ("15s", "1m"). 30s unless set, and at most 5m: Prometheus
+                      returns a series for five minutes after its last sample, so a longer
+                      interval would leave gaps in every one. Shorter than the intervals
+                      the metrics are collected at it brings nothing new: pgwatch serves
+                      what it last collected.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: interval must be a duration from 1s to 5m, e.g. 15s
+                        or 1m
+                      rule: duration(self) >= duration('1s') && duration(self) <=
+                        duration('5m')
+                  labels:
+                    additionalProperties:
+                      description: |-
+                        LabelValue is the value of a Kubernetes label: empty, or at most 63
+                        alphanumeric characters, '-', '_' or '.', starting and ending with an
+                        alphanumeric character.
+                      maxLength: 63
+                      pattern: ^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$
+                      type: string
+                    description: |-
+                      labels are added to the ServiceMonitor, on top of the labels of
+                      serviceMetadata, which it also carries. A Prometheus selects the
+                      ServiceMonitors it reads by label; that of the kube-prometheus-stack
+                      chart wants "release: <name of the Helm release>".
+                    maxProperties: 32
+                    type: object
+                    x-kubernetes-validations:
+                    - message: 'label keys must be valid Kubernetes label keys: an
+                        optional lower-case DNS subdomain prefix and ''/'', then at
+                        most 63 alphanumeric characters, ''-'', ''_'' or ''.'', starting
+                        and ending with an alphanumeric character'
+                      rule: self.all(k, k.matches('^([a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$')
+                        && k.indexOf('/') <= 253)
+                    - message: label keys under pgpilot.io/ are reserved for the operator
+                      rule: '!self.exists(k, k.startsWith(''pgpilot.io/''))'
+                  scrapeTimeout:
+                    description: |-
+                      scrapeTimeout is how long Prometheus waits for an answer, at most
+                      the interval. 10s unless set, or the interval where that is shorter.
+                    type: string
+                    x-kubernetes-validations:
+                    - message: scrapeTimeout must be a duration from 1s to 5m, e.g.
+                        10s
+                      rule: duration(self) >= duration('1s') && duration(self) <=
+                        duration('5m')
+                type: object
+                x-kubernetes-validations:
+                - message: scrapeTimeout must not be longer than interval, which is
+                    30s unless it is set
+                  rule: '!has(self.scrapeTimeout) || duration(self.scrapeTimeout)
+                    <= (has(self.interval) ? duration(self.interval) : duration(''30s''))'
               sinks:
                 description: |-
                   sinks configures where measurements go. At least one sink must be

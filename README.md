@@ -6,10 +6,10 @@ Kubernetes operator for declarative PostgreSQL monitoring via [pgwatch](https://
 
 ## Key Features
 
-- **One CRD, one pgwatch pod** — each `PgpilotMonitor` creates an isolated pgwatch collector. Namespace-scoped, multi-tenant safe.
+- **One CRD, one pgwatch pod** — each `PgpilotMonitor` creates a pgwatch collector of its own. The objects a monitor uses are those of its own namespace; writing one is as much as creating Deployments and reading Secrets there, see [security.md](docs/security.md).
 - **Reusable metric libraries** — `PgpilotMetricLibrary` lets teams share custom SQL metrics across monitors.
 - **Prometheus / vmagent ready** — Prometheus sink enabled by default. Custom labels and annotations on pods and services for annotation-based discovery.
-- **Optional ServiceMonitor** — auto-generated when prometheus-operator CRD is detected.
+- **Optional ServiceMonitor** — auto-generated when prometheus-operator CRD is detected; interval, labels and an off switch per monitor.
 - **TLS with your own certificates** — a certificate authority and a client certificate for the database, an authority for the gRPC receiver, each from a Secret. Checked before a pod is made; a renewed certificate (cert-manager) replaces the collector on its own.
 - **GitOps-first** — pgwatch runs in read-only file mode. The operator is the single source of truth.
 - **Hardened** — non-root, read-only root filesystem, drop all capabilities. The operator reads a Secret only by name (no list, no watch) and keeps only its own objects in memory. The one Secret it writes is the one it generates for a monitor with inline credentials; for that its ClusterRole allows `create`, `patch` and `delete` on Secrets, which Kubernetes cannot limit to a name (see [architecture.md](docs/architecture.md#credentials-and-what-the-operator-reads)).
@@ -31,9 +31,14 @@ helm install pgpilot-operator oci://registry-1.docker.io/jamalshahverdiev/pgpilo
   --namespace pgpilot-system --create-namespace
 ```
 
-### Create a Secret
+### Create a namespace and a Secret
+
+The monitor, its Secret and the collector the operator runs for it live in
+one namespace:
 
 ```bash
+kubectl create namespace my-team
+
 kubectl create secret generic my-db-creds \
   --namespace my-team \
   --from-literal=username=pgwatch \
@@ -86,7 +91,10 @@ kubectl get pods -n my-team -l pgpilot.io/monitor=my-db
 - [CRD Reference](docs/crd-reference.md) — every field of both CRDs
 - [Architecture](docs/architecture.md) — how the operator produces pgwatch pods
 - [Observability](docs/observability.md) — Prometheus, vmagent, ServiceMonitor, Grafana dashboard
+- [Security and trust model](docs/security.md) — what permission to write a monitor amounts to, what a collector exposes
 - [Troubleshooting](docs/troubleshooting.md)
+- [Upgrading from v1.0.x](docs/upgrading.md) — what to check before, and what the new operator does when it starts
+- [Releasing](docs/releasing.md) — for maintainers
 
 ## Example Grafana dashboard
 

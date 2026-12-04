@@ -6,7 +6,9 @@
 # Metrics to watch:
 #   pgwatch_backends_idleintransaction                             — stays >= 1
 #   pgwatch_backends_longest_tx_seconds                            — grows indefinitely
-#   pgwatch_backends_max_xmin_age_tx                               — grows every tx on DB
+#   pgwatch_backends_max_xmin_age_tx                               — no value from this session alone:
+#       a READ COMMITTED transaction holds no snapshot between statements. For an xmin that stays
+#       pinned see stress/planner.sh
 #   pgwatch_table_stats_n_dead_tup                                 — grows (VACUUM can't reclaim)
 #
 # Duration controlled by IDLE_TX_SECS (default 2h). Set very high to

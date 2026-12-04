@@ -1,0 +1,25 @@
+{{- if .Values.metrics.enabled -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pgpilot-operator.metricsServiceName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    control-plane: controller-manager
+    {{- include "pgpilot-operator.labels" . | nindent 4 }}
+    app.kubernetes.io/component: metrics
+  {{- with dig "service" "annotations" (dict) .Values.metrics }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: {{ if include "pgpilot-operator.metricsSecure" . }}https{{ else }}http{{ end }}
+      port: 8443
+      protocol: TCP
+      targetPort: metrics
+  selector:
+    control-plane: controller-manager
+    {{- include "pgpilot-operator.selectorLabels" . | nindent 4 }}
+{{- end }}

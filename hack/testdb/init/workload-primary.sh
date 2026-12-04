@@ -4,7 +4,8 @@
 #   - INSERT/UPDATE/DELETE churn → db_stats, table_stats, WAL activity
 #   - Slow JOIN on user_id (no index) → seq_scan counters climb
 #   - Queries that hit indexes → index_scan counters
-#   - DELETEs without VACUUM → dead tuples, bloat
+#   - DELETEs → dead tuples (autovacuum takes them away again; for bloat
+#     that stays see stress/bloat.sh)
 
 set -eu
 
@@ -14,8 +15,12 @@ HOST="${TARGET_HOST:-postgres-primary}"
 DB="${TARGET_DB:-app_primary}"
 USER="${TARGET_USER:-postgres}"
 
+# run executes one batch and carries on when it fails: the workload outlives
+# a database that restarts. What psql says of a failure is not thrown away,
+# so a statement that is wrong shows in `docker logs`.
 run() {
-    psql -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 -c "$1" >/dev/null 2>&1 || true
+    psql -q -h "$HOST" -U "$USER" -d "$DB" -v ON_ERROR_STOP=0 -c "$1" >/dev/null ||
+        echo "[workload-primary] a batch failed" >&2
 }
 
 echo "[workload-primary] starting workload against ${HOST}/${DB}"
@@ -67,14 +72,16 @@ while true; do
         );
     "
 
-    # Batch 6: DELETE a few old archived orders (creates dead tuples → bloat).
-    # We intentionally don't VACUUM here so bloat accumulates.
+    # Batch 6: DELETE a few old archived orders (dead tuples). DELETE has no
+    # LIMIT in PostgreSQL: the rows are picked by a subquery.
     run "
         DELETE FROM orders
-         WHERE status = 'archived'
-           AND created_at < now() - interval '28 days'
-         RETURNING id
-         LIMIT 5;
+         WHERE id IN (
+            SELECT id FROM orders
+             WHERE status = 'archived'
+               AND created_at < now() - interval '28 days'
+             LIMIT 5
+         );
     "
 
     sleep 2

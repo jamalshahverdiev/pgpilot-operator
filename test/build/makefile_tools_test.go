@@ -24,7 +24,10 @@ import (
 	"testing"
 )
 
-const kubeconformArgs = "-strict -summary -kubernetes-version 1.31.0 -skip CustomResourceDefinition -"
+// CustomResourceDefinition and ServiceMonitor have no schema kubeconform
+// knows; test/chart looks at those objects.
+const kubeconformArgs = "-strict -summary -kubernetes-version 1.31.0 " +
+	"-skip CustomResourceDefinition,ServiceMonitor -"
 
 // goEnvFor returns the environment the fake go recorded for the first call
 // whose arguments start with the given prefix.
@@ -132,6 +135,14 @@ func TestHelmValidate_DefaultSetsCoverTheChartToggles(t *testing.T) {
 		"--set metrics.enabled=false",
 		"--set metrics.secure=false",
 		"--set serviceAccount.create=false,serviceAccount.name=existing",
+		"--set rbac.helperRoles.create=false",
+		"--set rbac.helperRoles.aggregateToEdit=true,rbac.helperRoles.aggregateToView=true",
+		"--set metrics.certSecretName=metrics-cert",
+		"--set metrics.serviceMonitor.enabled=true",
+		"--set metrics.secure=false,metrics.serviceMonitor.enabled=true",
+		"--set replicaCount=2",
+		"--set healthProbe.port=9440",
+		"--set log.level=debug,log.format=console",
 		"--set migrations.storedImageTag=false",
 	} {
 		if !strings.Contains(all+"\n", toggle+"\n") {
@@ -332,7 +343,7 @@ func TestTestE2E_SetsUpTheClusterBeforeTheSuiteAndDeletesItAfter(t *testing.T) {
 		"kind get clusters",
 		"kind create cluster --name " + e2eClusterName + " --kubeconfig " + kubeconfig,
 		"kind export kubeconfig --name " + e2eClusterName + " --kubeconfig " + kubeconfig,
-		"go test -tags=e2e ./test/e2e/ -v -ginkgo.v",
+		"go test -tags=e2e ./test/e2e/ -v -ginkgo.v -ginkgo.timeout=20m -timeout 25m",
 		"kind delete cluster --name " + e2eClusterName + " --kubeconfig " + kubeconfig,
 	}
 	if got := e2eSteps(t, w); strings.Join(got, "\n") != strings.Join(want, "\n") {
@@ -394,6 +405,33 @@ func TestTestE2E_DoesNotRunTheSuiteWithoutKind(t *testing.T) {
 	expectFailure(t, out, err)
 	if steps := e2eSteps(t, w); len(steps) != 0 {
 		t.Errorf("steps ran without kind: %q", steps)
+	}
+}
+
+// The suite installs the chart with helm. Without it the target stops before
+// it has made a cluster, not after ten minutes in the middle of the suite.
+func TestSetupTestE2E_FailsWithoutHelm(t *testing.T) {
+	w := newWorkspace(t)
+
+	out, err := w.make(t, makeRun{}, "setup-test-e2e", "HELM="+filepath.Join(w.fakeBin, "no-such-helm"))
+	expectFailure(t, out, err)
+	if !strings.Contains(out, "helm is not installed") {
+		t.Errorf("output does not explain the failure:\n%s", out)
+	}
+	for _, call := range w.calls(t, "kind.args") {
+		if strings.HasPrefix(call, "create cluster") {
+			t.Errorf("a cluster was created for a suite that cannot run: kind %s", call)
+		}
+	}
+}
+
+func TestTestE2E_DoesNotRunTheSuiteWithoutHelm(t *testing.T) {
+	w := newWorkspace(t)
+
+	out, err := w.make(t, makeRun{fakeGo: true}, "test-e2e", "HELM="+filepath.Join(w.fakeBin, "no-such-helm"))
+	expectFailure(t, out, err)
+	if steps := e2eSteps(t, w); len(steps) != 0 {
+		t.Errorf("steps ran without helm: %q", steps)
 	}
 }
 

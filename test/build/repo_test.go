@@ -261,8 +261,24 @@ func TestWorkflows_ActionsArePinnedByCommit(t *testing.T) {
 	}
 }
 
-func TestWorkflows_AreLeastPrivilegeAndBounded(t *testing.T) {
+// checkWorkflows are the workflows that check a change: every one but the
+// release, which publishes and has rules of its own
+// (TestReleaseWorkflow_PublishesOnlyWhatWasChecked).
+func checkWorkflows(t *testing.T) []string {
+	t.Helper()
+	var out []string
 	for _, wf := range workflowFiles(t) {
+		if filepath.Base(wf) != releaseWorkflow {
+			out = append(out, wf)
+		}
+	}
+	return out
+}
+
+const releaseWorkflow = "release.yml"
+
+func TestWorkflows_AreLeastPrivilegeAndBounded(t *testing.T) {
+	for _, wf := range checkWorkflows(t) {
 		t.Run(filepath.Base(wf), func(t *testing.T) {
 			doc := parseRepoYAML(t, wf)
 
@@ -296,7 +312,7 @@ func TestWorkflows_AreLeastPrivilegeAndBounded(t *testing.T) {
 // Every workflow used to run on every push as well as on pull_request, so a
 // pull request from a branch of this repository ran everything twice.
 func TestWorkflows_RunOnPullRequestsAndMainOnly(t *testing.T) {
-	for _, wf := range workflowFiles(t) {
+	for _, wf := range checkWorkflows(t) {
 		t.Run(filepath.Base(wf), func(t *testing.T) {
 			doc := parseRepoYAML(t, wf)
 			// YAML 1.1 reads the key `on` as the boolean true.
@@ -336,6 +352,8 @@ func TestWorkflows_RunTheMakefileTargets(t *testing.T) {
 		".github/workflows/test-e2e.yml": {
 			"run: make test-e2e",
 			"sha256sum --check --strict",
+			// The suite installs the chart as well.
+			"uses: azure/setup-helm@",
 		},
 		".github/workflows/govulncheck.yml": {
 			"run: make govulncheck",
@@ -539,11 +557,20 @@ func TestMain_BuildsTheManagerThroughTheControllerPackage(t *testing.T) {
 		"credentialsRecheck:    credentialsRecheck,",
 		"migrateStoredImageTag: migrateStoredImageTag,",
 		"collectorRunAsUser:    collectorRunAsUser,",
+		"allowedImageRepositories: allowedImageRepositories,",
 		"}, serviceMonitorEnabled, dc)",
 	} {
 		if !strings.Contains(main, call) {
 			t.Errorf("cmd/main.go no longer contains %q", call)
 		}
+	}
+	// The log settings are those of logOptions(), which has tests of its
+	// own, and what the flags make of them.
+	if !strings.Contains(main, "opts := logOptions()\n\topts.BindFlags(flag.CommandLine)") {
+		t.Error("cmd/main.go no longer takes its log settings from logOptions()")
+	}
+	if strings.Contains(main, "Development:") {
+		t.Error("cmd/main.go turns on zap's development mode itself")
 	}
 	// Settings applied here would bypass what the suite tests.
 	for _, forbidden := range []string{"Reconciler{", "cache.Options{", "client.Options{"} {
@@ -557,6 +584,15 @@ func TestMain_BuildsTheManagerThroughTheControllerPackage(t *testing.T) {
 	}
 	if !strings.Contains(main, `flag.BoolVar(&migrateStoredImageTag, "migrate-stored-image-tag", true,`) {
 		t.Error("the --migrate-stored-image-tag flag is gone or no longer on by default")
+	}
+	// Empty means every image is allowed: a default of anything else would
+	// remove collectors at the upgrade.
+	if !strings.Contains(main, `flag.StringVar(&allowedImageRepositories, "allowed-image-repositories", "",`) {
+		t.Error("the --allowed-image-repositories flag is gone or no longer empty by default")
+	}
+	if !strings.Contains(main,
+		`flag.StringVar(&collectorRunAsUser, "collector-run-as-user", controller.CollectorUserAuto,`) {
+		t.Error("the --collector-run-as-user flag is gone or no longer auto by default")
 	}
 }
 
@@ -581,5 +617,206 @@ func TestMain_StopsWhenItCannotTellWhetherServiceMonitorsExist(t *testing.T) {
 		if !strings.Contains(docs, line) {
 			t.Errorf("docs/troubleshooting.md no longer quotes the log line %q", line)
 		}
+	}
+}
+
+// The release workflow is the one that holds credentials and writes outside
+// the repository. It runs for a version tag only, publishes nothing that
+// was not checked first, gives one job the right to create the release and
+// no job anything more, and keeps secrets and what a tag is called out of
+// the text of its scripts.
+func TestReleaseWorkflow_PublishesOnlyWhatWasChecked(t *testing.T) {
+	file := ".github/workflows/" + releaseWorkflow
+	doc := parseRepoYAML(t, file)
+
+	on, ok := doc["on"].(map[string]any)
+	if !ok {
+		on, _ = doc["true"].(map[string]any) // YAML 1.1 reads `on` as true
+	}
+	push, _ := on["push"].(map[string]any)
+	tags, _ := push["tags"].([]any)
+	if len(on) != 1 || len(push) != 1 || len(tags) != 1 || !strings.HasPrefix(tags[0].(string), "v[0-9]") {
+		t.Errorf("the release runs on %v, want pushes of version tags and nothing else", on)
+	}
+
+	if perms, _ := doc["permissions"].(map[string]any); len(perms) != 1 || perms["contents"] != "read" {
+		t.Errorf("permissions = %v, want exactly {contents: read}", doc["permissions"])
+	}
+	conc, _ := doc["concurrency"].(map[string]any)
+	if conc["group"] == nil || conc["cancel-in-progress"] != false {
+		t.Errorf("concurrency = %v: a release must not be cut off between the image and the chart", conc)
+	}
+
+	jobs, _ := doc["jobs"].(map[string]any)
+	verify, _ := jobs["verify"].(map[string]any)
+	publish, _ := jobs["publish"].(map[string]any)
+	if len(jobs) != 2 || verify == nil || publish == nil {
+		t.Fatalf("jobs %v, want verify and publish", jobs)
+	}
+	for name, j := range jobs {
+		job, _ := j.(map[string]any)
+		if minutes, ok := job["timeout-minutes"].(float64); !ok || minutes <= 0 || minutes > 60 {
+			t.Errorf("job %s: timeout-minutes = %v, want 1..60", name, job["timeout-minutes"])
+		}
+	}
+	if publish["needs"] != "verify" {
+		t.Errorf("publish needs %v: it must not run before the tag was checked", publish["needs"])
+	}
+	if _, has := verify["permissions"]; has {
+		t.Error("the job that checks the tag has permissions of its own")
+	}
+	if perms, _ := publish["permissions"].(map[string]any); len(perms) != 1 || perms["contents"] != "write" {
+		t.Errorf("publish has the permissions %v, want {contents: write} for the GitHub release and no more",
+			publish["permissions"])
+	}
+
+	expectNoWayPastAFailure(t, jobs)
+}
+
+// Nothing lets a job or a step of the release go on after a failed check: no
+// condition on a job, none on a step but the logout, which always runs, and
+// no failure that is waved through.
+func expectNoWayPastAFailure(t *testing.T, jobs map[string]any) {
+	t.Helper()
+	for name, j := range jobs {
+		job, _ := j.(map[string]any)
+		for _, key := range []string{"if", "continue-on-error"} {
+			if _, has := job[key]; has {
+				t.Errorf("the job %s has %q: %v", name, key, job[key])
+			}
+		}
+		steps, _ := job["steps"].([]any)
+		for i, s := range steps {
+			step, _ := s.(map[string]any)
+			if _, has := step["continue-on-error"]; has {
+				t.Errorf("job %s, step %v: continue-on-error lets the release go on after a failure", name, step["name"])
+			}
+			condition, has := step["if"]
+			logout := name == "publish" && i == len(steps)-1
+			if has && !logout {
+				t.Errorf("job %s, step %v runs only if %v", name, step["name"], condition)
+			}
+			if logout {
+				script, _ := step["run"].(string)
+				if condition != "always()" || !strings.Contains(script, "docker logout") ||
+					!strings.Contains(script, "helm registry logout") {
+					t.Errorf("the last step of publish has to log out of the registry whatever happened: %v", step)
+				}
+			}
+		}
+	}
+}
+
+// jobScripts returns the scripts of a workflow job, in order.
+func jobScripts(job map[string]any) string {
+	var out []string
+	steps, _ := job["steps"].([]any)
+	for _, s := range steps {
+		step, _ := s.(map[string]any)
+		if script, ok := step["run"].(string); ok {
+			out = append(out, script)
+		}
+	}
+	return strings.Join(out, "\n---\n")
+}
+
+// What the two jobs of the release run, and in which order: nothing is
+// published before the tag was checked, the image before the chart and the
+// manifest that name it.
+func TestReleaseWorkflow_StepsAndSecrets(t *testing.T) {
+	file := ".github/workflows/" + releaseWorkflow
+	doc := parseRepoYAML(t, file)
+	text := readRepoFile(t, file)
+	jobs, _ := doc["jobs"].(map[string]any)
+	verify, _ := jobs["verify"].(map[string]any)
+	publish, _ := jobs["publish"].(map[string]any)
+	run := jobScripts
+
+	// inOrder wants each command as a whole line of the scripts of a job,
+	// one after the other: a command that is commented out, or followed by
+	// "|| true", is another line.
+	inOrder := func(job, script string, wanted ...string) {
+		t.Helper()
+		var lines []string
+		for line := range strings.SplitSeq(script, "\n") {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+		at := 0
+		for _, want := range wanted {
+			found := false
+			for ; at < len(lines) && !found; at++ {
+				found = lines[at] == want
+			}
+			if !found {
+				t.Errorf("%s does not run the line %q in its place", job, want)
+				return
+			}
+		}
+	}
+	inOrder("verify", run(verify),
+		`if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then`,
+		`make release-check TAG="$TAG"`,
+		`make test`,
+		`if [ -n "$(git status --porcelain)" ]; then`)
+	// Everything is built before the first push; then the image, which the
+	// chart and the manifest name, the chart, and the release that links
+	// them.
+	inOrder("publish", run(publish),
+		`make build-installer IMG="$IMAGE_REPOSITORY:$TAG"`,
+		`make helm-package`,
+		`make --no-print-directory release-notes TAG="$TAG" > dist/release-notes.md`,
+		`printf '%s' "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin`,
+		`helm registry login registry-1.docker.io --username "$DOCKERHUB_USERNAME" --password-stdin`,
+		`make docker-buildx IMG="$IMAGE_REPOSITORY:$TAG" BUILDX_ARGS="\`,
+		`make helm-push`,
+		`case "$TAG" in *-*) flags=(--prerelease --latest=false) ;; esac`,
+		`gh release upload "$TAG" dist/install.yaml dist/*.tgz --clobber`,
+		`gh release edit "$TAG" --draft=false --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"`,
+		`gh release create "$TAG" dist/install.yaml dist/*.tgz \`,
+		`--verify-tag --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"`)
+	if strings.Contains(run(verify), "docker") || strings.Contains(run(verify), "helm push") ||
+		strings.Contains(run(verify), "gh release") {
+		t.Error("the job that checks the tag publishes something")
+	}
+	// A password is read from standard input, and no script echoes its
+	// commands.
+	for _, bad := range []string{"--password ", "--password=", "set -x", "xtrace"} {
+		if strings.Contains(run(publish), bad) {
+			t.Errorf("a script of the publishing job contains %q", bad)
+		}
+	}
+
+	// Secrets reach a script through its environment, in the publishing job
+	// only; an expression in a script would be pasted into it as text.
+	for name, j := range jobs {
+		job, _ := j.(map[string]any)
+		if expression := regexp.MustCompile(`\$\{\{[^}]*\}\}`).FindString(run(job)); expression != "" {
+			t.Errorf("a script of the job %s contains the expression %s: pass it through env", name, expression)
+		}
+	}
+	verifyText, _, _ := strings.Cut(text, "\n  publish:\n")
+	if strings.Contains(verifyText, "secrets.") {
+		t.Error("a secret is named before the publishing job")
+	}
+	for _, secret := range regexp.MustCompile(`secrets\.([A-Z_]+)`).FindAllStringSubmatch(text, -1) {
+		if secret[1] != "DOCKERHUB_USERNAME" && secret[1] != "DOCKERHUB_TOKEN" {
+			t.Errorf("the release uses the secret %s", secret[1])
+		}
+	}
+	// The image the release pushes is the one the chart and the manifests
+	// name.
+	env, _ := doc["env"].(map[string]any)
+	values := parseRepoYAML(t, "charts/pgpilot-operator/values.yaml")
+	image, _ := values["image"].(map[string]any)
+	if env["IMAGE_REPOSITORY"] != image["repository"] {
+		t.Errorf("the release pushes %v, the chart installs %v", env["IMAGE_REPOSITORY"], image["repository"])
+	}
+	makefile := readRepoFile(t, "Makefile")
+	registry := regexp.MustCompile(`(?m)^CHART_REGISTRY \?= oci://registry-1\.docker\.io/(\S+)$`).
+		FindStringSubmatch(makefile)
+	repository, _ := image["repository"].(string)
+	if registry == nil || !strings.HasPrefix(repository, registry[1]+"/") {
+		t.Errorf("the chart is pushed to %v, and the image is %s: the documented install command finds the chart "+
+			"next to the image", registry, repository)
 	}
 }

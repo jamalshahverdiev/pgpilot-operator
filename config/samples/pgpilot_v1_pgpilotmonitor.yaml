@@ -1,13 +1,28 @@
+## Example: a monitor with a preset, a metric library and a metric of its own.
+##
+## The samples name no namespace: they go where you apply them. This one and
+## the library it uses (pgpilot_v1_pgpilotmetriclibrary.yaml) are what
+## `kubectl apply -k config/samples` creates. Before that, the namespace and
+## the Secret with the credentials of the monitoring role have to be there:
+##
+##   kubectl create namespace team-users
+##   kubectl create secret generic users-db-monitor-creds -n team-users \
+##     --from-literal=username=pgwatch --from-literal=password='...'
+##   kubectl apply -k config/samples -n team-users
+##
+## Without the Secret the monitor reports Ready=False with the reason
+## SecretNotFound, and starts once it is created.
+
 apiVersion: pgpilot.io/v1
 kind: PgpilotMonitor
 metadata:
   name: prod-users-db
-  namespace: team-users
   labels:
     app.kubernetes.io/name: pgpilot-operator
     app.kubernetes.io/managed-by: kustomize
 spec:
   database:
+    # The address of your database, as the collector pod reaches it.
     host: users-db.team-users.svc.cluster.local
     port: 5432
     database: users
@@ -29,7 +44,7 @@ spec:
         description: "Users seen within the last 5 minutes"
         interval: 60s
         sqls:
-          "13": |
+          "14": |
             SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns,
                    count(*) AS active
             FROM users
@@ -62,3 +77,13 @@ spec:
   serviceMetadata:
     labels:
       monitoring: enabled
+
+  # The ServiceMonitor, where the cluster has the prometheus-operator. A
+  # kube-prometheus-stack reads only the ones labelled with its release.
+  # The annotations of podMetadata above and a ServiceMonitor are two ways to
+  # be scraped: a Prometheus that goes by both scrapes every series twice,
+  # and needs `enabled: false` here.
+  serviceMonitor:
+    interval: 30s
+    labels:
+      release: kube-prometheus-stack

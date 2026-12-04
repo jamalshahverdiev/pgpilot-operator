@@ -2,7 +2,7 @@
 -- Realistic schema with intentional problems for pgwatch to detect:
 --   * Missing index on orders.user_id (seq_scan on JOINs)
 --   * Unused index on orders.note (never queried)
---   * DELETE without VACUUM → bloat
+--   * churn of UPDATEs and DELETEs → dead tuples
 
 CREATE USER pgwatch WITH PASSWORD 'pgwatch_secret' LOGIN;
 GRANT pg_monitor TO pgwatch;
