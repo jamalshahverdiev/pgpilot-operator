@@ -1,0 +1,35 @@
+name: Docker Hub description
+
+# Writes docs/dockerhub.md to the page of the repository on Docker Hub. The
+# release workflow does that for every release; this one is for a change of
+# the text in between, and for a release whose last step failed. It is
+# started by hand and writes the file of the ref it is started on, usually
+# main. Not between `make release-prepare` and the tag: main then names a
+# chart version that is not published yet.
+#
+# It needs the secrets of the release workflow, DOCKERHUB_USERNAME and
+# DOCKERHUB_TOKEN.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dockerhub-description
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update the description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Write docs/dockerhub.md to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: make dockerhub-description

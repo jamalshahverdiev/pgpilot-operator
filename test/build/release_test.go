@@ -40,8 +40,13 @@ var releaseFiles = []string{
 	"CHANGELOG.md",
 	"README.md",
 	"docs/quickstart.md",
+	"docs/dockerhub.md",
 	"go.mod",
 }
+
+// installGuides are the documents with an install command, whose chart
+// version `make release-prepare` writes.
+var installGuides = []string{"README.md", "docs/quickstart.md", "docs/dockerhub.md"}
 
 // releaseTree copies what the script works on into a directory of its own.
 func releaseTree(t *testing.T) string {
@@ -132,7 +137,7 @@ func TestReleasePrepare_WritesTheVersionEverywhere(t *testing.T) {
 		!strings.Contains(got, "  newName: jamalshahverdiev/pgpilot-operator\n") {
 		t.Errorf("kustomization.yaml:\n%s", got)
 	}
-	for _, doc := range []string{"README.md", "docs/quickstart.md"} {
+	for _, doc := range installGuides {
 		text := readIn(t, dir, doc)
 		versions := regexp.MustCompile(`--version (\S+)`).FindAllStringSubmatch(text, -1)
 		if len(versions) == 0 {
@@ -241,7 +246,7 @@ func TestReleasePrepare_OnlyGoesForward(t *testing.T) {
 		chart = regexp.MustCompile(`(?m)^version: .*$`).ReplaceAllString(chart, "version: "+c.fromChart)
 		chart = regexp.MustCompile(`(?m)^appVersion: .*$`).ReplaceAllString(chart, `appVersion: "`+c.fromTag+`"`)
 		writeIn(t, dir, "charts/pgpilot-operator/Chart.yaml", chart)
-		for _, doc := range []string{"README.md", "docs/quickstart.md"} {
+		for _, doc := range installGuides {
 			guide := regexp.MustCompile(`--version \S+`).ReplaceAllString(readIn(t, dir, doc), "--version "+c.fromChart)
 			writeIn(t, dir, doc, guide)
 		}
@@ -402,6 +407,10 @@ func TestReleaseCheck_NamesEveryPlaceThatDisagrees(t *testing.T) {
 			replace("README.md", "--version 9.9.0", "--version 9.8.0"),
 			"README.md does not install chart 9.9.0",
 		},
+		"the page on Docker Hub installs another chart": {
+			replace("docs/dockerhub.md", "--version 9.9.0", "--version 9.8.0"),
+			"docs/dockerhub.md does not install chart 9.9.0",
+		},
 		// A version that only begins like the one of the chart.
 		"a guide installs a release candidate of the chart": {
 			replace("README.md", "--version 9.9.0", "--version 9.9.0-rc.1"),
@@ -531,7 +540,7 @@ func TestReleaseDocs_DescribeWhatTheRepositoryDoes(t *testing.T) {
 	script := readRepoFile(t, "hack/release.sh")
 	for _, file := range []string{
 		"charts/pgpilot-operator/Chart.yaml", "config/manager/kustomization.yaml", "README.md", "docs/quickstart.md",
-		"CHANGELOG.md",
+		"docs/dockerhub.md", "CHANGELOG.md",
 	} {
 		if !strings.Contains(script, file) {
 			t.Errorf("hack/release.sh no longer works on %s", file)

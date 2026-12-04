@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Releases
+
+- The repository on Docker Hub, which holds the image and the chart, has a
+  description: [docs/dockerhub.md](docs/dockerhub.md) says what the two
+  kinds of tags are and how to install. A release writes it there
+  (`make dockerhub-description`), and the workflow "Docker Hub description"
+  does when it is started by hand. For that the access token of the release
+  workflow needs the scope Read, Write & Delete; see
+  [docs/releasing.md](docs/releasing.md). A pre-release leaves the page as
+  it is.
+
 ### Documentation
 
 - [docs/upgrading.md](docs/upgrading.md) was held to an upgrade from v1.0.1

@@ -10,7 +10,9 @@ files carry that version, and three things published under it:
 | `install.yaml`, the manifests of the kustomize install | the GitHub release of the tag | |
 
 Image and chart share one repository, which is why a chart version never
-looks like an image tag, and why the two are not the same number.
+looks like an image tag, and why the two are not the same number. What that
+repository shows on Docker Hub is [dockerhub.md](dockerhub.md), which the
+release writes there as well.
 
 ## The version is in five places
 
@@ -20,8 +22,8 @@ compares them with a tag:
 - `charts/pgpilot-operator/Chart.yaml`: `version` (the chart) and
   `appVersion` (the image tag the chart installs by default)
 - `config/manager/kustomization.yaml`: `newTag`
-- `README.md` and `docs/quickstart.md`: the `--version` of the install
-  command
+- `README.md`, `docs/quickstart.md` and `docs/dockerhub.md`: the
+  `--version` of the install command
 - `CHANGELOG.md`: the heading of the release and the line under it,
   ``Operator image `vX.Y.Z`, Helm chart `A.B.C`.``
 
@@ -78,15 +80,22 @@ and the other four places keep the version the tree was last prepared for.
    as links to the files at the tag (`make release-notes`). Only then it
    publishes: the image (`make docker-buildx`), the chart
    (`make helm-push`), and the GitHub release with `install.yaml` and the
-   chart package.
+   chart package. Last it writes the description of the repository on
+   Docker Hub (`make dockerhub-description`).
 
    A tag with a suffix, such as `v1.2.3-rc.1`, is published the same way
-   and marked as a pre-release on GitHub.
+   and marked as a pre-release on GitHub. A pre-release leaves the page as it is
+   on Docker Hub: its install command stays that of the last release.
 
    A run that failed can be started again: the image and the chart are
    pushed again under the same names, the files of an existing GitHub
    release are replaced, and its title and notes are written again from the
    changelog. Notes that were edited on GitHub are lost by that.
+
+   Where only the last step failed, the description on Docker Hub, do not
+   start the run again: everything is published. Correct what the step
+   names, usually the scope of the token, and start the workflow
+   "Docker Hub description" (see below).
 
 5. Check what was published:
 
@@ -97,13 +106,37 @@ and the other four places keep the version the tree was last prepared for.
 
 ## What the workflow needs
 
-Two secrets of the repository, used by the publishing job only:
+Two secrets of the repository, used by the publishing job, and by the
+workflow that writes the page on Docker Hub:
 
 - `DOCKERHUB_USERNAME`
-- `DOCKERHUB_TOKEN`: an access token with write access to
-  `jamalshahverdiev/pgpilot-operator`
+- `DOCKERHUB_TOKEN`: an access token for
+  `jamalshahverdiev/pgpilot-operator` with the scope Read, Write & Delete.
+  Read & Write is enough to push the image and the chart; Docker Hub asks
+  for the wider scope to change the description of a repository, which is
+  the last step of the workflow. With the narrower one that step fails,
+  after everything else has been published.
 
 Without them the workflow stops before it pushes anything.
+
+## The page on Docker Hub
+
+The repository of the image and the chart shows a short description and
+[dockerhub.md](dockerhub.md) as its overview. Its links are written out in
+full, because nothing on Docker Hub is relative to this repository, and its
+install command carries the chart version, which `make release-prepare`
+writes. A release puts the file there. To do that for a change of the text
+in between, start the workflow "Docker Hub description"
+([`dockerhub-description.yml`](../.github/workflows/dockerhub-description.yml))
+on `main` by hand, or run
+
+```bash
+DOCKERHUB_USERNAME=... DOCKERHUB_TOKEN=... make dockerhub-description
+```
+
+in a checkout of `main`. Not between `make release-prepare` and the tag:
+`main` then names a chart version that is not published yet, and the release
+writes the page anyway. The script needs `curl` and `jq` 1.6 or newer.
 
 ## By hand
 
@@ -121,6 +154,7 @@ make docker-buildx IMG="jamalshahverdiev/pgpilot-operator:$VERSION"     # builds
 make helm-push                                                          # packages into dist/ and pushes
 gh release create "$VERSION" dist/install.yaml "dist/pgpilot-operator-$(hack/release.sh chart-version).tgz" \
   --verify-tag --title "$VERSION" --notes-file dist/release-notes.md
+DOCKERHUB_USERNAME=... DOCKERHUB_TOKEN=... make dockerhub-description    # the page on Docker Hub
 ```
 
 ## A new pgwatch release

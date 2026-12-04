@@ -563,7 +563,8 @@ func TestDocs_InstallCommandPinsChartVersion(t *testing.T) {
 	version := nestedString(chartMetadata(t), "version")
 	install := regexp.MustCompile(`(?s)helm (?:install|upgrade)[^\n]*oci://.*?\n\x60\x60\x60`)
 
-	for _, doc := range []string{"README.md", filepath.Join("docs", "quickstart.md")} {
+	docs := []string{"README.md", filepath.Join("docs", "quickstart.md"), filepath.Join("docs", "dockerhub.md")}
+	for _, doc := range docs {
 		t.Run(doc, func(t *testing.T) {
 			content := string(readFile(t, filepath.Join(repoRoot, doc)))
 			blocks := install.FindAllString(content, -1)

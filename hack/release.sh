@@ -9,7 +9,8 @@
 #   hack/release.sh prepare <vX.Y.Z> <chart version>
 #       Write the version into the tree: Chart.yaml (version, appVersion),
 #       config/manager/kustomization.yaml (newTag), the install commands of
-#       README.md and docs/quickstart.md, and the changelog, where what is
+#       README.md, docs/quickstart.md and docs/dockerhub.md, and the
+#       changelog, where what is
 #       under "Unreleased" becomes the section of the release. Review the
 #       result, commit it, and tag that commit. Whatever it refuses, it
 #       refuses before it has written anything.
@@ -36,7 +37,7 @@ CHART=charts/pgpilot-operator/Chart.yaml
 KUSTOMIZATION=config/manager/kustomization.yaml
 CHANGELOG=CHANGELOG.md
 GO_MOD=go.mod
-INSTALL_DOCS=(README.md docs/quickstart.md)
+INSTALL_DOCS=(README.md docs/quickstart.md docs/dockerhub.md)
 
 SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 
