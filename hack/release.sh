@@ -20,7 +20,8 @@
 #       generated CRDs.
 #
 #   hack/release.sh notes <vX.Y.Z>
-#       Print the changelog section of the release.
+#       Print the changelog section of the release, for the release page:
+#       its links into the tree are made links to the files at the tag.
 #
 #   hack/release.sh chart-version
 #       Print the version of the chart.
@@ -34,6 +35,7 @@ cd "$(dirname "$0")/.."
 CHART=charts/pgpilot-operator/Chart.yaml
 KUSTOMIZATION=config/manager/kustomization.yaml
 CHANGELOG=CHANGELOG.md
+GO_MOD=go.mod
 INSTALL_DOCS=(README.md docs/quickstart.md)
 
 SEMVER='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
@@ -251,11 +253,27 @@ check() {
   [ "$problems" -eq 0 ] || die "${problems} problem(s): the tree is not the release ${tag}"
 }
 
+# repository_url prints where the repository is browsed, from the module path
+# of go.mod: https://github.com/<owner>/<name>.
+repository_url() {
+  local module
+  module="$(sed -n -E 's#^module (github\.com/[^/ ]+/[^/ ]+)$#\1#p' "$GO_MOD")"
+  [ -n "$module" ] || return 1
+  printf 'https://%s\n' "$module"
+}
+
+# The notes are read on the release page, where a link into the tree leads
+# nowhere: "](docs/x.md#y)" becomes a link to that file as the tag has it. A
+# link with a scheme, and one to a heading of the notes themselves, stay. What
+# is taken for a link into the tree is what looks like a path of it; a test
+# holds every such place of the changelog to a file that exists.
 notes() {
-  local tag="${1:-}"
+  local tag="${1:-}" base
   is_tag "$tag" || die "the tag has to be of the form vX.Y.Z, got '${tag}'"
   has_section "$tag" || die "${CHANGELOG} has no section '## ${tag}'"
-  section "$tag"
+  base="$(repository_url)" ||
+    die "${GO_MOD} names no module on github.com: the links of the notes cannot be written"
+  section "$tag" | sed -E "s|\]\(([A-Za-z0-9][A-Za-z0-9_./-]*(#[A-Za-z0-9_.-]*)?)\)|](${base}/blob/${tag}/\1)|g"
 }
 
 case "${1:-}" in

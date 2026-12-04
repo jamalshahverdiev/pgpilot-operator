@@ -40,6 +40,7 @@ var releaseFiles = []string{
 	"CHANGELOG.md",
 	"README.md",
 	"docs/quickstart.md",
+	"go.mod",
 }
 
 // releaseTree copies what the script works on into a directory of its own.
@@ -172,8 +173,10 @@ func TestReleasePrepare_WritesTheVersionEverywhere(t *testing.T) {
 	if err != nil {
 		t.Fatalf("notes: %v\n%s", err, notes)
 	}
-	if !strings.Contains(notes, "Operator image `v9.8.7`, Helm chart `9.9.0`.") ||
-		!strings.Contains(notes, strings.TrimSpace(strings.TrimPrefix(unreleased, "\n## Unreleased\n"))) {
+	// Its links into the tree are written out for the release page.
+	wantNotes := linkIntoTheTree.ReplaceAllString(strings.TrimSpace(strings.TrimPrefix(unreleased, "\n## Unreleased\n")),
+		"](https://github.com/jamalshahverdiev/pgpilot-operator/blob/v9.8.7/$1)")
+	if !strings.Contains(notes, "Operator image `v9.8.7`, Helm chart `9.9.0`.") || !strings.Contains(notes, wantNotes) {
 		t.Errorf("the notes are not the section of the release:\n%s", notes[:min(len(notes), 400)])
 	}
 	if strings.Contains(notes, "\n## ") {
@@ -861,5 +864,69 @@ func TestDockerBuildx_TakesFurtherArguments(t *testing.T) {
 		"--tag " + testImage + " -f Dockerfile.cross ."
 	if got := w.calls(t, "docker.args"); len(got) != 4 || got[2] != want {
 		t.Errorf("docker calls:\n%s\nwant the build:\n%s", strings.Join(got, "\n"), want)
+	}
+}
+
+// linkIntoTheTree is what `release-notes` takes for a link of the changelog
+// to a file of the repository: "](docs/upgrading.md#with-helm)".
+var linkIntoTheTree = regexp.MustCompile(`\]\(([A-Za-z0-9][A-Za-z0-9_./-]*(#[A-Za-z0-9_.-]*)?)\)`)
+
+// The notes of a release are shown on its page on GitHub, where a link that
+// is relative to the changelog leads nowhere. `release-notes` writes each as
+// a link to the file at the tag, and leaves every other link as it is.
+func TestReleaseNotes_LinkIntoTheTreeAtTheTag(t *testing.T) {
+	const repository = "https://github.com/jamalshahverdiev/pgpilot-operator"
+	if !strings.Contains(readRepoFile(t, "go.mod"), "module "+strings.TrimPrefix(repository, "https://")+"\n") {
+		t.Fatalf("go.mod no longer names the module %s", repository)
+	}
+	dir := releaseTree(t)
+	changelog := readIn(t, dir, "CHANGELOG.md")
+	section := strings.Join([]string{
+		"", "## v9.9.9", "", "Operator image `v9.9.9`, Helm chart `9.9.9`.", "",
+		"- See [the guide](docs/upgrading.md), [`docs/security.md`](docs/security.md#what-a-collector-exposes)",
+		"  and [the script](hack/release.sh).",
+		"- [Elsewhere](https://example.com/a(b)), [by mail](mailto:someone@example.com), [above](#v999).",
+		"- A jq filter: `select(.x[0](.y))`, and text in brackets [as it is] (and in parentheses).",
+		"",
+	}, "\n")
+	writeIn(t, dir, "CHANGELOG.md", strings.Replace(changelog, "\n## v", section+"\n## v", 1))
+
+	notes, err := release(t, dir, "notes", "v9.9.9")
+	if err != nil {
+		t.Fatalf("notes: %v\n%s", err, notes)
+	}
+	at := repository + "/blob/v9.9.9/"
+	for _, want := range []string{
+		"[the guide](" + at + "docs/upgrading.md)",
+		"[`docs/security.md`](" + at + "docs/security.md#what-a-collector-exposes)",
+		"[the script](" + at + "hack/release.sh)",
+		"[Elsewhere](https://example.com/a(b))", "[by mail](mailto:someone@example.com)", "[above](#v999)",
+		"`select(.x[0](.y))`", "[as it is] (and in parentheses)",
+	} {
+		if !strings.Contains(notes, want) {
+			t.Errorf("the notes have no %s:\n%s", want, notes)
+		}
+	}
+
+	// A module that is not on github.com has no page to link to.
+	writeIn(t, dir, "go.mod", strings.Replace(readIn(t, dir, "go.mod"), "module github.com/", "module example.com/", 1))
+	out, err := release(t, dir, "notes", "v9.9.9")
+	if err == nil || !strings.Contains(out, "names no module on github.com") {
+		t.Errorf("notes without a repository to link to: %v\n%s", err, out)
+	}
+}
+
+// Every link of the changelog into the tree names a file that is there: the
+// notes of a release send its readers to them.
+func TestChangelog_LinksIntoTheTreeNameFilesThatExist(t *testing.T) {
+	links := linkIntoTheTree.FindAllStringSubmatch(readRepoFile(t, "CHANGELOG.md"), -1)
+	if len(links) < 5 {
+		t.Fatalf("found only %d links into the tree in CHANGELOG.md", len(links))
+	}
+	for _, link := range links {
+		file, _, _ := strings.Cut(link[1], "#")
+		if _, err := os.Stat(filepath.Join(repoRoot, file)); err != nil {
+			t.Errorf("CHANGELOG.md links to %s, which does not exist", link[1])
+		}
 	}
 }

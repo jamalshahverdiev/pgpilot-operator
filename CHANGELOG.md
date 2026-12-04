@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## v1.1.0
+
+Operator image `v1.1.0`, Helm chart `0.2.0`.
+
+The first release since v1.0.1. A v1.0.2 was prepared and never published;
+what it was to bring is part of this release, in the last four parts below.
+Much changes for an install of v1.0.x: the collectors move to pgwatch 6.2.0,
+the CRDs refuse more, and the operator's role is another. Read
+[docs/upgrading.md](docs/upgrading.md) before you upgrade.
+
 ### Releases
 
 - A release is made by a workflow again. Pushing a tag `vX.Y.Z` runs
@@ -11,7 +21,9 @@
   and a GitHub release with `install.yaml`. `make release-prepare` writes a
   version into the tree and refuses one that is not later than the last;
   `make release-check` compares the tree with a tag;
-  [docs/releasing.md](docs/releasing.md) has the steps.
+  [docs/releasing.md](docs/releasing.md) has the steps. The notes of the
+  GitHub release are the section of this changelog, with its links into the
+  repository pointing at the files of the tag.
 - New `make helm-package` and `make helm-push`; `make docker-buildx` takes
   further arguments in `BUILDX_ARGS`.
 - [docs/upgrading.md](docs/upgrading.md) puts the upgrade notes of this
@@ -1033,12 +1045,6 @@ Upgrade notes:
   runs for pull requests; the linter and all tools come from the versions
   pinned in the Makefile; `go.mod` must be tidy; weekly vulnerability scan.
 
-## v1.0.2
-
-Operator image `v1.0.2`, Helm chart `0.1.2`.
-
-Security and installation fixes. Upgrading is recommended for every install.
-
 ### Security
 
 - pgwatch's built-in web UI and REST API are now disabled (`--web-disable=all`)
@@ -1069,7 +1075,7 @@ Security and installation fixes. Upgrading is recommended for every install.
   least `1s`.
 - A Prometheus sink on port 8080 no longer collides with pgwatch's web server.
 
-### Changed
+### Changed in the chart
 
 - The CRDs installed by the chart carry `helm.sh/resource-policy: keep`:
   `helm uninstall` leaves them (and your monitors) in place.
