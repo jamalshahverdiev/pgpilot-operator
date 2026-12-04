@@ -74,7 +74,8 @@ and the other four places keep the version the tree was last prepared for.
    (`make release-check`), and runs the tests. Then it builds what does not
    need the registry: `install.yaml` (`make build-installer`), the chart
    package (`make helm-package`) and the notes, which are the section of
-   the release in the changelog (`make release-notes`). Only then it
+   the release in the changelog, with its links into the repository written
+   as links to the files at the tag (`make release-notes`). Only then it
    publishes: the image (`make docker-buildx`), the chart
    (`make helm-push`), and the GitHub release with `install.yaml` and the
    chart package.
@@ -93,23 +94,6 @@ and the other four places keep the version the tree was last prepared for.
    docker buildx imagetools inspect jamalshahverdiev/pgpilot-operator:v1.2.3
    helm show chart oci://registry-1.docker.io/jamalshahverdiev/pgpilot-operator --version 0.3.0
    ```
-
-## The first release from this tree
-
-The last release that was tagged and published is v1.0.1. The tree carries
-v1.0.2 with chart 0.1.2, and the changelog has a section `## v1.0.2`, but
-that version was never tagged: no image and no chart of it exist. The first
-release therefore needs later versions than those, and one step by hand,
-or its notes leave out what v1.0.2 was to bring. In the pull request of the
-release, after `make release-prepare`, delete from `CHANGELOG.md`
-
-- the heading `## v1.0.2`,
-- the line ``Operator image `v1.0.2`, Helm chart `0.1.2`.`` under it,
-- and the sentence that follows it,
-
-so that the parts of that section become the end of the section of the
-release, and delete this section of this document in the same change: a
-test holds the two together. `make release-check` passes on the result.
 
 ## What the workflow needs
 
