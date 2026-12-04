@@ -58,6 +58,10 @@ type Options struct {
 	// ImagePolicy says which images a collector may run; the zero value
 	// allows all of them.
 	ImagePolicy builder.ImagePolicy
+
+	// InlineCredentialsDisabled is described on PgpilotMonitorReconciler:
+	// the operator writes no Secret.
+	InlineCredentialsDisabled bool
 }
 
 // CollectorUser says which user the pgwatch container of every collector
@@ -207,6 +211,8 @@ func (o Options) monitorReconciler() *PgpilotMonitorReconciler {
 		CredentialsRetry:      o.CredentialsRetry,
 		CollectorRunAsUser:    o.CollectorRunAsUser,
 		ImagePolicy:           o.ImagePolicy,
+
+		InlineCredentialsDisabled: o.InlineCredentialsDisabled,
 	}
 }
 

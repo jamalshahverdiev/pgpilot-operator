@@ -104,6 +104,16 @@ true
 {{- end }}
 
 {{/*
+"true" where monitors may carry inline credentials, which the operator hands
+on through a Secret it writes; empty where credentials.inline is false. One
+answer for the flag of the operator and for its role: an operator that
+writes Secrets under a role that does not let it fails at every such monitor.
+*/}}
+{{- define "pgpilot-operator.inlineCredentials" -}}
+{{- include "pgpilot-operator.switch" (dict "value" (dig "inline" true (.Values.credentials | default dict)) "name" "credentials.inline") -}}
+{{- end }}
+
+{{/*
 "true" where the metrics endpoint is on and asks who is scraping it; empty
 otherwise.
 */}}

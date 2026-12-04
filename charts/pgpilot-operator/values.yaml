@@ -208,3 +208,16 @@ credentials:
   # recheck and the collector pod is then replaced. A Go duration of at least
   # 10s, e.g. "1m". Empty uses the operator's default of 5m.
   recheckInterval: ""
+  # Whether a monitor may carry its username and password in its own spec
+  # (spec.database.username, spec.database.password). The operator hands
+  # them to the collector through a Secret it generates,
+  # pgpilot-<monitor>-credentials, and for that its ClusterRole lets it
+  # create, patch and delete Secrets; Kubernetes cannot limit those verbs to
+  # the Secrets the operator made, so they hold for every Secret of the
+  # cluster.
+  # false: the ClusterRole lets the operator read a Secret by name and
+  # nothing more, and the operator writes none. A monitor with inline
+  # credentials then reports InlineCredentialsDisabled and is not rolled
+  # out: move such monitors to spec.database.credentialsSecret first
+  # (docs/security.md, "An operator that writes no Secrets").
+  inline: true

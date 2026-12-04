@@ -320,6 +320,8 @@ func TestOptions_ReachTheMonitorReconciler(t *testing.T) {
 		CredentialsRetry:      11 * time.Second,
 		CollectorRunAsUser:    user,
 		ImagePolicy:           policy,
+
+		InlineCredentialsDisabled: true,
 	}
 	r := opts.monitorReconciler()
 	if r.ImagePolicy.String() != "registry.example.com/mirror/" {
@@ -330,6 +332,9 @@ func TestOptions_ReachTheMonitorReconciler(t *testing.T) {
 	}
 	if r.CollectorRunAsUser.RunAsUserIn("team") != nil {
 		t.Errorf("the collector user of the options is %v, that of the reconciler %v", user, r.CollectorRunAsUser)
+	}
+	if !r.InlineCredentialsDisabled || (Options{}).monitorReconciler().InlineCredentialsDisabled {
+		t.Error("whether the operator writes Secrets does not reach the reconciler, or is off without being asked for")
 	}
 	// Every setting of Options is one of the reconciler or of something
 	// else that is set up from it: a new one has to be handed on here, or

@@ -293,6 +293,12 @@ read them the same way and its template holds no password.
   `credentialsSecret` (`GeneratedSecretReferenced`).
 - Otherwise the operator may `get` a Secret by name and nothing else: no list, no watch,
   and Secrets are never cached.
+- Started with `--inline-credentials=false` (`credentials.inline=false` in the
+  chart, which also takes `create`, `patch` and `delete` out of the role) the
+  operator writes no Secret at all. A monitor with inline credentials then
+  reports `InlineCredentialsDisabled`, and a Secret generated earlier is left
+  to go with its monitor. See
+  [security.md](security.md#an-operator-that-writes-no-secrets).
 - Because nothing watches Secrets, the one a monitor references is read again
   periodically (five minutes by default). A token derived from the Secret
   object's identity and version - not from its values - is set as the

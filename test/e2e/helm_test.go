@@ -242,4 +242,132 @@ echo "nobody=$(code)"
 	It("was refused nothing by the API server", func() {
 		expectNoRefusals("deployment/"+helmRelease, helmNamespace)
 	})
+
+	// Last: it changes how the release is installed.
+	Context("Installed without inline credentials", Ordered, operatorThatWritesNoSecrets)
 })
+
+const (
+	noWritesNamespace = "e2e-no-secret-writes"
+	// Two monitors of a database that does not exist: Ready says that the
+	// collector runs, not that it reaches anything.
+	noWritesManifest = `
+apiVersion: v1
+kind: Secret
+metadata:
+  name: own-credentials
+  namespace: ` + noWritesNamespace + `
+stringData:
+  username: pgwatch
+  password: e2e-password
+---
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: by-secret
+  namespace: ` + noWritesNamespace + `
+spec:
+  database:
+    host: db.e2e.invalid
+    database: app
+    credentialsSecret:
+      name: own-credentials
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+---
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: inline
+  namespace: ` + noWritesNamespace + `
+spec:
+  database:
+    host: db.e2e.invalid
+    database: app
+    username: pgwatch
+    password: e2e-password
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+`
+)
+
+// credentials.inline=false takes create, patch and delete on Secrets out of
+// the operator's role and tells the operator to do without them. The render
+// tests show the role and the flag; that an operator under that role still
+// runs a monitor, and is refused nothing, only an API server can show.
+func operatorThatWritesNoSecrets() {
+	const operator = "system:serviceaccount:" + helmNamespace + ":" + helmRelease
+
+	BeforeAll(func() {
+		By("upgrading the release to one whose operator writes no Secrets")
+		_, err := helm("upgrade", helmRelease, "charts/pgpilot-operator", "--namespace", helmNamespace,
+			"--reuse-values", "--set", "credentials.inline=false", "--wait", "--timeout", "3m")
+		Expect(err).NotTo(HaveOccurred(), "Failed to upgrade the release")
+		_, err = kubectl("create", "ns", noWritesNamespace)
+		Expect(err).NotTo(HaveOccurred())
+	})
+
+	AfterAll(func() {
+		_, _ = kubectl("delete", "ns", noWritesNamespace, "--ignore-not-found", "--timeout=2m")
+	})
+
+	It("leaves the operator the right to read a Secret, and no other", func() {
+		Expect(canI(operator, "get", "secrets", noWritesNamespace)).To(Equal("yes"))
+		for _, verb := range []string{"create", "patch", "delete", "update", "list", "watch"} {
+			Expect(canI(operator, verb, "secrets", noWritesNamespace)).To(Equal("no"), "%s secrets", verb)
+		}
+		args, err := kubectl("get", "deployment", helmRelease, "-n", helmNamespace,
+			"-o", "jsonpath={.spec.template.spec.containers[0].args}")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args).To(ContainSubstring(`"--inline-credentials=false"`))
+	})
+
+	It("rolls out a monitor that names a Secret, and not one with inline credentials", func() {
+		cmd := exec.Command("kubectl", "apply", "-f", "-")
+		cmd.Stdin = strings.NewReader(noWritesManifest)
+		_, err := utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred(), "Failed to create the monitors")
+
+		By("waiting for the monitor with a Secret of its own")
+		_, err = kubectl("wait", "pgpilotmonitor/by-secret", "-n", noWritesNamespace,
+			"--for=condition=Ready", "--timeout=5m")
+		Expect(err).NotTo(HaveOccurred(), "the monitor did not become Ready")
+
+		By("checking what the monitor with inline credentials reports")
+		Eventually(func(g Gomega) {
+			reason, err := kubectl("get", "pgpilotmonitor", "inline", "-n", noWritesNamespace,
+				"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status} {.status.conditions[?(@.type=="Ready")].reason}`)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(reason).To(Equal("False InlineCredentialsDisabled"))
+		}, 2*time.Minute, 2*time.Second).Should(Succeed())
+
+		By("checking that nothing was made for it")
+		made, err := kubectl("get", "secrets,deployments,configmaps,services", "-n", noWritesNamespace,
+			"-l", "pgpilot.io/monitor=inline", "-o", "name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(made)).To(BeEmpty())
+		secrets, err := kubectl("get", "secrets", "-n", noWritesNamespace, "-o", "name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Fields(secrets)).To(ConsistOf("secret/own-credentials"))
+	})
+
+	// The log of the operator that was started for this: a write it tried
+	// under its smaller role shows here.
+	It("was refused nothing by the API server", func() {
+		log, err := kubectl("logs", "deployment/"+helmRelease, "-n", helmNamespace, "--tail=-1")
+		Expect(err).NotTo(HaveOccurred(), "the log of the operator")
+		Expect(log).To(ContainSubstring("the operator writes no Secrets"))
+		Expect(log).To(ContainSubstring(`"msg":"Starting workers","controller":"pgpilotmonitor"`),
+			"the operator that was started for this never came to reconcile")
+		for line := range strings.SplitSeq(log, "\n") {
+			Expect(strings.ToLower(line)).NotTo(Or(ContainSubstring("forbidden"), ContainSubstring("unauthorized")),
+				"the API server refused the operator something")
+		}
+	})
+}

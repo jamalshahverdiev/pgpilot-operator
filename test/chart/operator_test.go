@@ -1089,6 +1089,7 @@ func TestRender_ValuesOfThePublishedReleaseRenderAsTheDefaults(t *testing.T) {
 		"a user for the collectors":  "collector: {runAsUser: 1001}",
 		"allowed image repositories": "collector: {allowedImageRepositories: [ghcr.io/]}",
 		"a recheck interval":         "credentials: {recheckInterval: 1m}",
+		"no inline credentials":      "credentials: {inline: false}",
 		"the tag migration off":      "migrations: {storedImageTag: false}",
 		"no leader election":         "leaderElection: {enabled: false}",
 		"two replicas":               "replicaCount: 2",

@@ -24,6 +24,9 @@ PgpilotMonitor, readable by everyone who may read it and stored in etcd as
 it is) or **Secret-based** (`credentialsSecret`, recommended for production).
 Inline credentials reach the collector through a Secret the operator generates
 for them, `pgpilot-<monitor>-credentials`; they are not in its pod template.
+An operator installed without the right to write Secrets
+(`credentials.inline=false` in the chart) does not roll such a monitor out:
+it reports `InlineCredentialsDisabled`.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|

@@ -61,6 +61,18 @@ patches:
 #  target:
 #    kind: Deployment
 
+# [NO-INLINE-CREDENTIALS] For an operator that writes no Secrets, uncomment the following seven lines.
+# The first patch tells the operator, the second takes create, patch and delete on Secrets out of its
+# ClusterRole. Monitors with an inline username and password then report InlineCredentialsDisabled:
+# move them to spec.database.credentialsSecret first (docs/security.md).
+#- path: manager_no_inline_credentials_patch.yaml
+#  target:
+#    kind: Deployment
+#- path: role_no_secret_writes_patch.yaml
+#  target:
+#    kind: ClusterRole
+#    name: manager-role
+
 # [CERTMANAGER] The replacements of cert-manager, see the [CERTMANAGER] comment at the top of this file.
 # For the certificate of the metrics: `replacements:` and its first two blocks. The blocks after them
 # add the cert-manager CA injection annotations of webhooks, which this project does not have.
