@@ -38,15 +38,18 @@ gRPC-only monitor as it is.
 
 ### 2. Monitors with a name the operator cannot use
 
-A name longer than 55 characters, or one with a dot, leaves no room for the
-names of what the operator generates. Such a monitor keeps its pod and gets
-nothing new (`InvalidName`); recreate it under a shorter name:
+A name longer than 55 characters leaves no room for the names of what the
+operator generates, and a name with a dot is no name for a Service. Such a
+monitor keeps its pod and gets nothing new (`InvalidName`); create it again
+under a name of at most 55 characters without a dot, and delete the old one:
 
 ```bash
 kubectl get pgpilotmonitors -A --no-headers \
   -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name |
   awk 'length($2) > 55 || $2 ~ /\./'
 ```
+
+Changelog: "Status that says what is running".
 
 ### 3. The new collector image
 
@@ -82,7 +85,8 @@ Changelog: "pgwatch 6.2.0".
   `namespace` and is a new series to Prometheus: graphs go on, an alert that
   is pending starts its `for:` again. A `namespace` key in
   `spec.database.customTags` is replaced by the monitor's namespace: move
-  the value to another key.
+  the value to another key. `pgwatch_instance_up` of a collector that
+  cannot log in still comes with `dbname` alone.
 
 ### 5. Things set on the generated objects by hand
 
@@ -112,11 +116,17 @@ one goes on. The command that finds such monitors is in the changelog under
 
 ### 7. Inline credentials written with a doubled `$`
 
+This step is for an operator installed from the manifests. The CRDs in the
+chart of v1.0.1 have no `spec.database.username` and `password`: a Helm
+release of it has no monitor with inline credentials, and the command below
+prints nothing.
+
 A username or password in `spec.database` that was written with doubled `$`
 to make an earlier release log in (`a$$$$b` for the password `a$$b`) arrives
 as written from now on. Set it to the real value in the same change as the
 upgrade. The monitor is `Ready` either way: a failed login shows only in
-the log of the pod and as `pgwatch_instance_up` 0. Monitors to look at:
+the log of the pod, as `pgwatch_instance_up` 0 and as every other series of
+the database missing. Monitors to look at:
 
 ```bash
 kubectl get pgpilotmonitors -A -o json | jq -r '.items[]
@@ -134,9 +144,10 @@ monitor with inline credentials; an older operator under the new role
 cannot list Secrets and stops reconciling.
 
 The new role lets the operator create, patch and delete Secrets, for the
-one it generates from inline credentials. Where no monitor has any, the
-operator can be installed without those verbs: `credentials.inline=false`
-in the chart. [security.md](security.md#an-operator-that-writes-no-secrets)
+one it generates from inline credentials. Where no monitor has any, as in
+a release of the chart of v1.0.1, the operator can be installed without
+those verbs: `credentials.inline=false` in the chart.
+[security.md](security.md#an-operator-that-writes-no-secrets)
 has the command that finds the monitors with inline credentials, and what
 to do with them first.
 
@@ -153,7 +164,9 @@ Three of them matter here:
 - **`image.tag`.** The chart of v1.0.1 names the image `1.0.1`, which was
   published as `v1.0.1`, so a release of it has `image.tag` set by hand.
   Carried into the upgrade it keeps the old operator, under the new role
-  and the new CRDs, and nothing fails. The commands below take it out.
+  and the new CRDs. Helm reports success and the pod stays ready, but that
+  operator has stopped reconciling: its log repeats `secrets is forbidden`,
+  and a changed monitor is not acted on. The commands below take it out.
 - **`installCRDs`**, see below.
 - **`healthProbe.bindAddress`** is now `healthProbe.port`. A stored `:8081`
   is ignored. For another address add the port to the upgrade
@@ -229,9 +242,16 @@ old pod puts back the finalizer the new one takes off.
 
 ## What happens when the new operator starts
 
+The new operator first waits for the lease of the old one. For about half a
+minute after its pod is up the monitors look as before: `Ready`, with the
+finalizer, the tag `5.1.0` and the old pod. Then:
+
 - **Every collector pod is replaced once**, the new one started before the
   old one is stopped. A monitor that cannot be rolled out for a reason of
-  its own keeps the pod it has and says why.
+  its own keeps the pod it has and says why. A collector is replaced a
+  second time where the CRDs come later than the operator (its first new
+  pod is still one of pgwatch 5.1.0), and where a monitor is given its
+  ServiceAccount back after the upgrade.
 - The finalizer `pgpilot.io/finalizer` is taken off every monitor; monitors
   no longer wait for the operator to be deleted.
 - The image tag `5.1.0` that earlier releases wrote into the spec of the
@@ -268,11 +288,14 @@ kubectl get pgpilotmonitors -A \
 ```
 
 Where the second command prints 1, the CRDs of the earlier release are still
-installed. The operator then logs
-`the installed PgpilotMonitor CRD still defaults spec.image.tag`, and the
-monitors keep their finalizer and the tag `5.1.0`. Apply the CRDs as under
-"With Helm"; the operator tries again for a few minutes after its start, so
-restart it if the CRDs came later than that.
+installed. The monitors are `Ready`, but they keep the tag `5.1.0`, and
+their collectors stay on pgwatch 5.1.0. For about three minutes after its
+start the operator logs the error
+`the installed PgpilotMonitor CRD still defaults spec.image.tag` and tries
+again, and the monitors keep their finalizer for that long; then it gives up
+on the tag and takes the finalizer off. Apply the CRDs as under
+"With Helm"; the operator looks at the tag again only when it starts, so
+restart it if the CRDs came later than those minutes.
 
 Now give the monitors that need one their ServiceAccount back (step 5):
 
@@ -282,7 +305,8 @@ kubectl patch pgpilotmonitor <name> -n <namespace> --type=merge \
 ```
 
 A monitor that is not `Ready` says why in its `Ready` condition;
-[troubleshooting.md](troubleshooting.md) has a section for each reason.
+[troubleshooting.md](troubleshooting.md) has a table of the reasons, and a
+section for each that needs more than a line.
 `hack/integration-test.sh` checks an installed operator end to end, with a
 database of its own, in two namespaces it creates and removes.
 
@@ -304,11 +328,17 @@ your monitors before you do.** After a rollback
   `spec.database.tls`, `spec.scheduling`, `spec.serviceAccountName`,
   `spec.env`, `spec.serviceMonitor`, `spec.image.pullSecrets`. Going forward
   again, those monitors have to be applied again,
-- every collector is replaced again, by one of pgwatch 5.1.0,
+- every collector that the upgrade replaced is replaced again, by one of
+  pgwatch 5.1.0,
 - it writes `pgpilot-<monitor>-config` again and leaves the hash-named
   ConfigMaps and the generated credentials Secrets behind; they belong to
   the monitor and go with it,
-- an inline password is back in the pod template of the collector.
+- an inline password is back in the pod template of the collector, where
+  the CRDs stay at the new version (0 below). Where the rollback takes the
+  CRDs back (2 below), a monitor with inline credentials loses them: the
+  CRDs of that chart have no such fields. It reports `NoCredentials` and
+  keeps the collector it has, and its password is left in
+  `pgpilot-<monitor>-credentials` alone.
 
 What becomes of the CRDs depends on the revision you go back to. This
 counts the CRDs it holds:
@@ -323,6 +353,20 @@ helm get manifest pgpilot-operator --namespace pgpilot-system --revision <revisi
   server then drops the new fields of every stored monitor, and the old CRD
   writes the tag `5.1.0` into every spec again. That old chart does not
   mark its CRDs to be kept: a `helm uninstall` of the rolled-back release
-  deletes them, and every monitor of the cluster with them.
+  removes the operator and deletes the CRDs. The metric libraries go at
+  once. The monitors carry the finalizer again, and no operator is left to
+  take it off: they stay in `Terminating` with their collectors running,
+  an uninstall that waits (`--wait`) runs into its timeout, and nothing
+  brings them back. Save
+  them while they are listed (`kubectl get pgpilotmonitors -A -o yaml`);
+  taking the finalizer off lets the deletion finish:
+
+  ```bash
+  kubectl patch pgpilotmonitor <name> -n <namespace> --type=merge \
+    -p '{"metadata":{"finalizers":null}}'
+  ```
 - **0**: they were managed outside the release, or handed to it during the
-  upgrade (`--take-ownership`), and stay at the new version.
+  upgrade (`--take-ownership`), and stay at the new version. CRDs that were
+  handed to the release still carry its name and are kept on an uninstall,
+  although the revision that is deployed now does not hold them: to go
+  forward again, use the `--take-ownership` command again.

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Documentation
+
+- [docs/upgrading.md](docs/upgrading.md) was held to an upgrade from v1.0.1
+  to the published v1.1.0, by Helm in its three ways and by the manifests,
+  with a rollback of each. Its commands did what it says. What it said less
+  exactly than it happens is corrected:
+  - An `image.tag` carried into the upgrade leaves the old operator under
+    the new role: Helm reports success, and the operator stops reconciling.
+  - Under the CRDs of the earlier release the monitors keep their finalizer
+    for about three minutes, not for good; the tag `5.1.0` is what stays.
+  - After a rollback that takes the CRDs back, a `helm uninstall` leaves the
+    monitors in `Terminating` with their collectors running; the guide has
+    the command that lets the deletion finish. Such a rollback also takes
+    the inline credentials out of the monitors that have them.
+  - The step about doubled `$` is for installs from the manifests: the CRDs
+    in the chart of v1.0.1 had no inline credentials.
+
 ## v1.1.0
 
 Operator image `v1.1.0`, Helm chart `0.2.0`.
