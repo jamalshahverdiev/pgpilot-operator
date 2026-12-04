@@ -1,13 +1,15 @@
 name: Release
 
 # Publishes a release for a pushed tag vX.Y.Z: the operator image for amd64
-# and arm64, the Helm chart, and a GitHub release with the install manifest.
+# and arm64, the Helm chart, and a GitHub release with the install manifest,
+# and writes the description of the repository on Docker Hub.
 # The tag has to be on a commit of main whose files carry its version
 # (`make release-prepare`); docs/releasing.md has the steps.
 #
 # It needs two secrets of the repository: DOCKERHUB_USERNAME and
-# DOCKERHUB_TOKEN, an access token that may write to the repository the image
-# and the chart share.
+# DOCKERHUB_TOKEN, an access token with the scope Read, Write & Delete for the
+# repository the image and the chart share: Docker Hub asks for that scope to
+# change a description.
 
 on:
   push:
@@ -139,6 +141,14 @@ jobs:
             gh release create "$TAG" dist/install.yaml dist/*.tgz \
               --verify-tag --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"
           fi
+
+      # The page of the repository the image and the chart are in. Last of
+      # what is published: it names the chart version of this release.
+      - name: Update the description on Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: make dockerhub-description
 
       - name: Log out of the registry
         if: always()

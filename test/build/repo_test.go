@@ -262,20 +262,24 @@ func TestWorkflows_ActionsArePinnedByCommit(t *testing.T) {
 }
 
 // checkWorkflows are the workflows that check a change: every one but the
-// release, which publishes and has rules of its own
-// (TestReleaseWorkflow_PublishesOnlyWhatWasChecked).
+// two that publish, which have rules of their own
+// (TestReleaseWorkflow_PublishesOnlyWhatWasChecked,
+// TestDockerHubDescription_IsWrittenByTheReleaseAndOnRequest).
 func checkWorkflows(t *testing.T) []string {
 	t.Helper()
 	var out []string
 	for _, wf := range workflowFiles(t) {
-		if filepath.Base(wf) != releaseWorkflow {
+		if name := filepath.Base(wf); name != releaseWorkflow && name != descriptionWorkflow {
 			out = append(out, wf)
 		}
 	}
 	return out
 }
 
-const releaseWorkflow = "release.yml"
+const (
+	releaseWorkflow     = "release.yml"
+	descriptionWorkflow = "dockerhub-description.yml"
+)
 
 func TestWorkflows_AreLeastPrivilegeAndBounded(t *testing.T) {
 	for _, wf := range checkWorkflows(t) {
@@ -773,7 +777,9 @@ func TestReleaseWorkflow_StepsAndSecrets(t *testing.T) {
 		`gh release upload "$TAG" dist/install.yaml dist/*.tgz --clobber`,
 		`gh release edit "$TAG" --draft=false --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"`,
 		`gh release create "$TAG" dist/install.yaml dist/*.tgz \`,
-		`--verify-tag --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"`)
+		`--verify-tag --title "$TAG" --notes-file dist/release-notes.md "${flags[@]}"`,
+		// Last, the page of the repository on Docker Hub.
+		`make dockerhub-description`)
 	if strings.Contains(run(verify), "docker") || strings.Contains(run(verify), "helm push") ||
 		strings.Contains(run(verify), "gh release") {
 		t.Error("the job that checks the tag publishes something")

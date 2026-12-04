@@ -334,6 +334,10 @@ release-check: ## Fail unless the tree is the release a tag names: make release-
 release-notes: ## Print the changelog section of a release: make release-notes TAG=v1.2.3
 	@hack/release.sh notes "$(TAG)"
 
+.PHONY: dockerhub-description
+dockerhub-description: ## Write docs/dockerhub.md to the page of the repository on Docker Hub (needs DOCKERHUB_USERNAME and DOCKERHUB_TOKEN).
+	@hack/dockerhub-description.sh
+
 .PHONY: helm-package
 helm-package: ## Package the Helm chart into dist/, under the version of its Chart.yaml.
 	@command -v "$(HELM)" >/dev/null 2>&1 || { echo "helm is not installed"; exit 1; }
