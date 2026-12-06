@@ -160,6 +160,15 @@ without it; a test of a document or a script reads the real file.
 5. Read what changed for users between the two releases (series, presets,
    defaults) and write it into `CHANGELOG.md`, `docs/observability.md` and
    `docs/crd-reference.md`.
+6. For monitors of several databases: a built-in metric that is gone or
+   renamed is `InvalidMetric` for every monitor that lists it for an
+   additional database, which the upgrade notes have to say. The table of
+   metrics in `docs/several-databases.md` names metrics and their intervals;
+   `perDatabaseInstanceLevel` and what the registry stores under one name
+   are held by tests of `internal/builder`. `make test-collector` also
+   counts the sessions of a collector and what a limit of one does: the
+   numbers of `docs/crd-reference.md` under `spec.connections` are those of
+   the release they were counted with.
 
 The registry is redistributed under pgwatch's BSD-3-Clause licence, which is
 in `internal/builder/pgwatchdata/LICENSE`.

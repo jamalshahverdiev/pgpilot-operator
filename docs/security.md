@@ -57,6 +57,7 @@ Secrets: leave it off where monitors hold a password (see
 | Give the pod and the Service labels and annotations | `spec.podMetadata`, `spec.serviceMetadata`, `spec.serviceMonitor.labels` | Keys under `pgpilot.io/` and the operator's own labels cannot be set. A label can make the pod a backend of someone else's Service or bring it under a NetworkPolicy that selects by label; an annotation can trigger an injector (a service mesh, a secrets agent); where a controller that acts on Service annotations is installed, an annotation of `spec.serviceMetadata` can make it publish the Service beyond the cluster |
 | Pull with any registry credentials of the namespace | `spec.image.pullSecrets` | |
 | Run SQL in the database as the monitoring role, and publish what it returns | `spec.metrics.custom`, and through `spec.metrics.fromLibraries` | What that role may do, and nothing less: the operator checks that a statement is there, not what it says. pgwatch runs it as it is, in no read-only transaction, so it can write wherever the role may, and it can hold several statements. What it returns is published: numbers as samples and every `tag_` column as a label on `/metrics`, every column to a gRPC receiver. Give the role `pg_monitor` and nothing more, and a `CONNECTION LIMIT`. A `statement_timeout` set on the role is a default that the SQL can change for itself; a monitor can carry thousands of statements at an interval of one second |
+| Run that SQL, and the built-in metrics, in every database of the server the role may connect to | `spec.additionalDatabases`: more databases of the host of `spec.database`, read as the same role with the same credentials | What the role may connect to. Nothing an author could not do with one monitor for each database and the same Secret; it is one object instead of several. Revoke `CONNECT` from the role where it has no business |
 | Make the collector connect to any host and port | `spec.database.host`, `spec.database.port`, `spec.sinks.grpc.endpoint` | An egress NetworkPolicy that names its destinations, see [below](#what-a-collector-exposes) |
 | Set environment variables of pgwatch | `spec.env` | `PGUSER`, `PGPASSWORD`, `PW_SOURCES`, `PW_METRICS`, `PW_SINK` and `PW_WEBDISABLE` are refused |
 
@@ -108,7 +109,9 @@ monitors [above](#who-has-to-trust-whom) grant it.
 With the Prometheus sink the collector serves `/metrics` over plain HTTP on
 port 9187 (`spec.sinks.prometheus.port`), without authentication, through a
 ClusterIP Service. Any pod that can reach the Service can read it, from any
-namespace, unless a NetworkPolicy says otherwise. What it reads depends on
+namespace, unless a NetworkPolicy says otherwise. A monitor with
+`spec.additionalDatabases` serves all its databases there: whoever may read
+the endpoint reads what every one of them exports. What it reads depends on
 the metrics:
 
 - `stat_statements`, in the presets `standard`, `exhaustive`,

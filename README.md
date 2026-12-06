@@ -90,6 +90,7 @@ kubectl get pods -n my-team -l pgpilot.io/monitor=my-db
 - [Quickstart](docs/quickstart.md) — step-by-step with local PostgreSQL
 - [CRD Reference](docs/crd-reference.md) — every field of both CRDs
 - [Architecture](docs/architecture.md) — how the operator produces pgwatch pods
+- [Several databases in one monitor](docs/several-databases.md) — one collector for the databases of a server: what to collect where, connections, moving over
 - [Observability](docs/observability.md) — Prometheus, vmagent, ServiceMonitor, Grafana dashboard
 - [Security and trust model](docs/security.md) — what permission to write a monitor amounts to, what a collector exposes
 - [Troubleshooting](docs/troubleshooting.md)

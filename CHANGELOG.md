@@ -37,6 +37,11 @@
   the others, and is collected again within two minutes of being let in.
 - The example dashboard lists additional databases in its `dbname` variable,
   which was filled from the size of a database alone.
+- [docs/several-databases.md](docs/several-databases.md) is the guide: when
+  one monitor for several databases fits, what the server needs first, what
+  to collect where, the connections, how to move from a monitor for each
+  database (the `dbname` of the series changes), and what a rollback does.
+  `config/samples/pgpilot_v1_pgpilotmonitor_databases.yaml` is an example.
 - `kubectl get pm -o wide` has a `DATABASES` column, from the new
   `status.databases`: how many databases the collector of the monitor reads.
 - A monitor without additional databases is rendered as before.

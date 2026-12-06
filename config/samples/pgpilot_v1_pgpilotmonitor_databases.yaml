@@ -1,0 +1,62 @@
+## Example: one monitor, and one collector pod, for several databases of a
+## server.
+##
+## spec.database is the database the preset belongs to, and the place for
+## what describes the whole server. Each additional database lists what
+## differs between databases. Host, port, sslmode, certificates and
+## credentials are those of spec.database for all of them: the role has to
+## be allowed to connect to every database that is listed.
+##
+## See docs/several-databases.md. Not part of `kubectl apply -k
+## config/samples`: apply it on its own, after the Secret.
+
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: pg1
+  labels:
+    app.kubernetes.io/name: pgpilot-operator
+    app.kubernetes.io/managed-by: kustomize
+spec:
+  database:
+    host: pg1.team-db.svc.cluster.local
+    port: 5432
+    database: postgres
+    sslmode: require
+    credentialsSecret:
+      name: pg1-monitor-creds
+    customTags:
+      env: prod
+
+  metrics:
+    preset: exhaustive_no_python
+
+  additionalDatabases:
+    # The series of this database carry dbname="pg1_app-a".
+    - name: app-a
+      database: application_a
+      metrics:
+        builtin:
+          - name: table_stats
+            interval: 5m
+          - name: index_stats
+            interval: 15m
+      customTags:
+        app: a
+    - name: app-b
+      database: application_b
+      metrics:
+        builtin:
+          - name: table_stats
+            interval: 10m
+
+  # At most two sessions in each database, and never two collectors at once:
+  # for a role with a CONNECTION LIMIT.
+  connections:
+    maxPerDatabase: 2
+  rollout:
+    strategy: Recreate
+
+  sinks:
+    prometheus:
+      enabled: true
