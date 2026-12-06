@@ -1,0 +1,23 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: database-tls
+spec:
+  database:
+    host: pg.example.com
+    port: 6432
+    database: appdb
+    sslmode: verify-full
+    credentialsSecret:
+      name: pg-creds
+    tls:
+      caSecretRef:
+        name: pg-ca
+        key: root.crt
+      clientCertSecretRef:
+        name: pg-client
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true

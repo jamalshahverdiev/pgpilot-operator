@@ -1,0 +1,66 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: pod-settings
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi
+  serviceAccountName: collector
+  env:
+    - name: PW_MIN_DB_SIZE_MB
+      value: "10"
+    - name: HTTPS_PROXY
+      valueFrom:
+        secretKeyRef:
+          name: proxy
+          key: url
+  scheduling:
+    nodeSelector:
+      pool: monitoring
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: monitoring
+        effect: NoSchedule
+    priorityClassName: monitoring
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 50
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: pgpilot-monitor
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: pgpilot-monitor
+  podMetadata:
+    labels:
+      team: data
+    annotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "9187"
+  serviceMetadata:
+    labels:
+      scrape: pgwatch
+    annotations:
+      example.com/owner: data

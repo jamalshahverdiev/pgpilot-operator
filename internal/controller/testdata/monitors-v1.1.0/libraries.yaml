@@ -1,0 +1,53 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: libraries
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: standard
+    fromLibraries:
+      - name: shop
+      - name: billing
+    custom:
+      - name: orders_total
+        interval: 15s
+        sqls:
+          "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS total FROM orders_archive
+  sinks:
+    prometheus:
+      enabled: true
+---
+apiVersion: pgpilot.io/v1
+kind: PgpilotMetricLibrary
+metadata:
+  name: shop
+spec:
+  metrics:
+    - name: orders_total
+      interval: 5s
+      sqls:
+        "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS total FROM orders
+      gauges:
+        - "*"
+    - name: wal
+      sqls:
+        "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, 1 AS replaced_by_the_library
+---
+apiVersion: pgpilot.io/v1
+kind: PgpilotMetricLibrary
+metadata:
+  name: billing
+spec:
+  metrics:
+    - name: invoices_open
+      description: Invoices that are not paid
+      interval: 2m
+      standbyOnly: true
+      storageName: invoices
+      sqls:
+        "15": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS open FROM invoices WHERE paid_at IS NULL
