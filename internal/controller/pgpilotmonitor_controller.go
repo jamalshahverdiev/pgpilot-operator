@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -370,6 +371,7 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 
 	status.set(conditionConfigGenerated, metav1.ConditionTrue, "ConfigMapUpdated",
 		fmt.Sprintf("ConfigMap %s up to date (hash=%s)%s", desiredCM.Name, configHash[:12], databasesOf(monitor)))
+	monitor.Status.Databases = databaseCount(monitor)
 	// What is said about the additional databases depends on more than the
 	// configuration: on the image the monitor names, on a tag that is
 	// replaced. It is said again when the monitor was changed, too.
@@ -1213,13 +1215,20 @@ func unusableMetrics(monitor *pgpilotv1.PgpilotMonitor, libraries []pgpilotv1.Pg
 	return ""
 }
 
+// databaseCount is the number of databases the collector of a monitor
+// reads: that of spec.database and the additional ones, of which the API
+// takes eight.
+func databaseCount(monitor *pgpilotv1.PgpilotMonitor) int32 {
+	return int32(1 + min(len(monitor.Spec.AdditionalDatabases), math.MaxInt16)) //nolint:gosec // G115: bounded
+}
+
 // databasesOf says how many databases the collector of a monitor reads, for
 // a monitor that reads more than one.
 func databasesOf(monitor *pgpilotv1.PgpilotMonitor) string {
 	if !builder.HasAdditionalDatabases(monitor) {
 		return ""
 	}
-	return fmt.Sprintf(", %d databases", 1+len(monitor.Spec.AdditionalDatabases))
+	return fmt.Sprintf(", %d databases", databaseCount(monitor))
 }
 
 // announceAdditionalDatabases records what the author of a monitor with

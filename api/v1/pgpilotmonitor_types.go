@@ -802,6 +802,13 @@ type PgpilotMonitorStatus struct {
 	// +optional
 	ConfigHash string `json:"configHash,omitempty"`
 
+	// databases is the number of databases the collector of the rendered
+	// configuration reads: that of spec.database, and the additional ones.
+	// It says what is collected, not whether a database can be reached:
+	// that is in the series of each database.
+	// +optional
+	Databases int32 `json:"databases,omitempty"`
+
 	// lastReconciled is when the operator last changed this status. It is
 	// not a heartbeat: a reconcile that finds everything as it was writes
 	// nothing.
@@ -833,6 +840,7 @@ type PgpilotMonitorStatus struct {
 // +kubebuilder:printcolumn:name="Pod",type="string",JSONPath=".status.podName",priority=1
 // +kubebuilder:printcolumn:name="Host",type="string",JSONPath=".spec.database.host",priority=1
 // +kubebuilder:printcolumn:name="DB",type="string",JSONPath=".spec.database.database",priority=1
+// +kubebuilder:printcolumn:name="Databases",type="integer",JSONPath=".status.databases",priority=1
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
 
 // PgpilotMonitor declares that pgpilot-operator should run a pgwatch
