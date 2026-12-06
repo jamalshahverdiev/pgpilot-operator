@@ -32,6 +32,10 @@ spec:
       name: DB
       priority: 1
       type: string
+    - jsonPath: .status.databases
+      name: Databases
+      priority: 1
+      type: integer
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -2433,6 +2437,14 @@ spec:
                   metrics.yaml payload. A change here means the underlying pgwatch
                   Deployment has been (or will be) rolled.
                 type: string
+              databases:
+                description: |-
+                  databases is the number of databases the collector of the rendered
+                  configuration reads: that of spec.database, and the additional ones.
+                  It says what is collected, not whether a database can be reached:
+                  that is in the series of each database.
+                format: int32
+                type: integer
               lastReconciled:
                 description: |-
                   lastReconciled is when the operator last changed this status. It is

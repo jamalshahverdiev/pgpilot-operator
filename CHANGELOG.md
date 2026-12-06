@@ -28,7 +28,17 @@
   additional database is collected and said in a `ServerLevelMetric` event,
   and so are, in a `SharedStorageName` event, two built-in metrics that
   pgwatch stores under one name, of which the Prometheus sink exports one.
+- `kubectl get pm -o wide` has a `DATABASES` column, from the new
+  `status.databases`: how many databases the collector of the monitor reads.
 - A monitor without additional databases is rendered as before.
+
+Upgrade notes:
+
+- No collector is replaced by the upgrade. The operator writes the status of
+  every monitor once, to add `status.databases`.
+- The CRDs have to be those of this release before a monitor uses the new
+  fields; an operator of an earlier release does not know them and collects
+  the database of `spec.database` alone.
 
 ### How the collector pod is replaced
 

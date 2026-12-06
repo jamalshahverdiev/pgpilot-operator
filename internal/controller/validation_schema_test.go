@@ -441,14 +441,24 @@ var _ = Describe("CRD printer columns", func() {
 		}, timeout, interval).Should(Succeed())
 	})
 
-	It("adds pod, host and database with -o wide", func() {
-		createForSpec(minimalMonitor(ns, "wide"))
+	It("adds pod, host, database and the number of databases with -o wide", func() {
+		secret := &corev1.Secret{StringData: map[string]string{"username": "pgwatch", "password": "secret"}}
+		secret.Name, secret.Namespace = "pg-creds", ns
+		createForSpec(secret)
+		database := func(name string) map[string]any {
+			return map[string]any{"name": name, "database": "database_" + name, "metrics": map[string]any{
+				"builtin": []any{map[string]any{"name": "table_stats", "interval": "5m"}},
+			}}
+		}
+		createForSpec(withSpec(minimalMonitor(ns, "wide"), []any{database("a"), database("b")}, "additionalDatabases"))
 
 		Eventually(func(g Gomega) {
 			t := table("pgpilotmonitors", true)
-			g.Expect(columns(t)).To(Equal([]string{"Name", "Ready", "Pod", "Host", "DB", "Age"}))
+			g.Expect(columns(t)).To(Equal([]string{"Name", "Ready", "Pod", "Host", "DB", "Databases", "Age"}))
 			g.Expect(cell(t, "Host")).To(Equal("pg.example.com"))
 			g.Expect(cell(t, "DB")).To(Equal("appdb"))
+			// The database of the monitor and the two it lists besides.
+			g.Expect(cell(t, "Databases")).To(BeEquivalentTo(3))
 		}, timeout, interval).Should(Succeed())
 	})
 })

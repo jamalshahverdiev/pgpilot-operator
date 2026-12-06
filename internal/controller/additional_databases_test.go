@@ -99,6 +99,44 @@ func TestReconcile_AdditionalDatabasesAreSourcesOfTheOneCollector(t *testing.T) 
 	}
 }
 
+// The status says how many databases the collector of the rendered
+// configuration reads. A monitor that cannot be rendered keeps the number of
+// the collector that runs.
+func TestReconcile_TheStatusCountsTheDatabases(t *testing.T) {
+	monitor := unitMonitor()
+	h := newReconcileHarness(t, monitor, unitSecret())
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.monitor().Status.Databases; got != 1 {
+		t.Errorf("status.databases of a monitor of one database is %d", got)
+	}
+
+	change := func(databases ...pgpilotv1.AdditionalDatabase) int32 {
+		t.Helper()
+		stored := h.monitor()
+		stored.Spec.AdditionalDatabases = databases
+		stored.Generation++
+		if err := h.client.Update(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		return h.monitor().Status.Databases
+	}
+	if got := change(unitDatabase("a", "one", "table_stats"), unitDatabase("b", "two", "table_stats")); got != 3 {
+		t.Errorf("status.databases with two additional databases is %d", got)
+	}
+	if got := change(unitDatabase("a", "one", "tabel_stats")); got != 3 {
+		t.Errorf("status.databases of a monitor that cannot be rendered is %d, want the 3 of what runs", got)
+	}
+	h.expectCondition("Ready", metav1.ConditionFalse, "InvalidMetric", "")
+	if got := change(); got != 1 {
+		t.Errorf("status.databases without additional databases again is %d", got)
+	}
+}
+
 // The message of a monitor of one database is in the status of every stored
 // monitor: it stays what it was.
 func TestReconcile_TheConfigurationOfOneDatabaseIsAnnouncedAsBefore(t *testing.T) {

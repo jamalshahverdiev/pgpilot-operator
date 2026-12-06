@@ -493,6 +493,7 @@ such as `app.kubernetes.io/part-of`, are yours to set.
 | `observedGeneration` | int64 | The `.metadata.generation` the status describes. Written on every reconcile, also when the spec could not be applied; the `Ready` condition tells which |
 | `lastReconciled` | timestamp | When the operator last changed the status. Not a heartbeat: a reconcile that finds nothing new writes nothing |
 | `configHash` | string | SHA-256 of the rendered `sources.yaml` + `metrics.yaml`. A change of it means the collector pod is replaced. The reverse does not hold: a changed image, metrics port (`spec.sinks.prometheus.port`), resources, credentials Secret or pod metadata replaces the pod under the same hash, so it is not a counter of rollouts; for those, watch the `Ready` condition and `podName`. Its first ten characters end the name of the ConfigMap that holds this configuration, `pgpilot-<name>-config-<hash>` |
+| `databases` | int32 | Number of databases the collector of the rendered configuration reads: that of `spec.database` and the additional ones. It says what is collected, not whether a database can be reached |
 | `conditions` | []Condition | `Ready` (its reason says what is in the way, see [troubleshooting](troubleshooting.md#monitor-stuck-in-readyfalse)), `ConfigGenerated` (`Unknown` when the reconcile did not get as far as rendering the configuration), `CredentialsAvailable` (credentials are configured and, for a Secret, both keys have a value; not a connectivity check), `ServiceMonitorApplied` (only on monitors that are to have a ServiceMonitor: the operator found the prometheus-operator API when it started and the Prometheus sink is on) |
 
 A monitor's name has to fit the objects generated from it: at most 55
@@ -510,9 +511,12 @@ NAME    READY   AGE
 my-db   true    5m
 
 $ kubectl get pm -o wide
-NAME    READY   POD                HOST              DB       AGE
-my-db   true    pgpilot-my-db-...  pg.example.com   myapp    5m
+NAME    READY   POD                HOST              DB       DATABASES   AGE
+my-db   true    pgpilot-my-db-...  pg.example.com   myapp    1           5m
 ```
+
+`DB` is the database of `spec.database`; `DATABASES` counts it and the
+[additional ones](#specadditionaldatabases).
 
 ---
 
