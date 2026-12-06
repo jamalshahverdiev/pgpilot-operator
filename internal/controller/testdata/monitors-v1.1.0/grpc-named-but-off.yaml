@@ -1,0 +1,19 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: grpc-named-but-off
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    sslmode: allow
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+    grpc:
+      enabled: false
+      endpoint: receiver.monitoring.svc:5000

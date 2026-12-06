@@ -48,6 +48,5 @@ spec:
       description: Invoices that are not paid
       interval: 2m
       standbyOnly: true
-      storageName: invoices
       sqls:
         "15": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS open FROM invoices WHERE paid_at IS NULL

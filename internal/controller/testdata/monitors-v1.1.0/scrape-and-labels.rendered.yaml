@@ -1,0 +1,180 @@
+apiVersion: v1
+data:
+  sources.yaml: |
+    - conn_str: postgresql://pg.example.com:5432/appdb?sslmode=disable
+      custom_tags:
+        namespace: team-pinned
+      is_enabled: true
+      kind: postgres
+      name: scrape-and-labels
+      preset_metrics: basic
+immutable: true
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: scrape-and-labels
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: scrape-and-labels
+  name: pgpilot-scrape-and-labels-config-aefe753e60
+  namespace: team-pinned
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: scrape-and-labels
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: scrape-and-labels
+  name: pgpilot-scrape-and-labels
+  namespace: team-pinned
+spec:
+  replicas: 1
+  revisionHistoryLimit: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: scrape-and-labels
+      app.kubernetes.io/name: pgpilot-monitor
+  strategy: {}
+  template:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: tmp
+        pgpilot.io/config-hash: aefe753e6050be2d5a3abec54f535b9b89b46d9d9120b8c957a282427a856a42
+        pgpilot.io/credentials-version: credentials-version-of-the-test
+      labels:
+        app.kubernetes.io/component: pgwatch
+        app.kubernetes.io/instance: scrape-and-labels
+        app.kubernetes.io/managed-by: pgpilot-operator
+        app.kubernetes.io/name: pgpilot-monitor
+        pgpilot.io/monitor: scrape-and-labels
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --sources
+        - /etc/pgwatch/sources.yaml
+        - --web-disable=all
+        - --sink
+        - prometheus://0.0.0.0:9187
+        env:
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              key: username
+              name: pg-creds
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: password
+              name: pg-creds
+        image: cybertecpostgresql/pgwatch:6.2.0
+        livenessProbe:
+          failureThreshold: 3
+          initialDelaySeconds: 15
+          periodSeconds: 20
+          successThreshold: 1
+          tcpSocket:
+            port: 9187
+          timeoutSeconds: 5
+        name: pgwatch
+        ports:
+        - containerPort: 9187
+          name: metrics
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          successThreshold: 1
+          tcpSocket:
+            port: 9187
+          timeoutSeconds: 5
+        resources: {}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65534
+        volumeMounts:
+        - mountPath: /etc/pgwatch
+          name: pgwatch-config
+          readOnly: true
+        - mountPath: /tmp
+          name: tmp
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: default
+      volumes:
+      - configMap:
+          name: pgpilot-scrape-and-labels-config-aefe753e60
+        name: pgwatch-config
+      - emptyDir: {}
+        name: tmp
+status: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: scrape-and-labels
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: scrape-and-labels
+    team: from-the-service
+  name: pgpilot-scrape-and-labels
+  namespace: team-pinned
+spec:
+  ports:
+  - name: metrics
+    port: 9187
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/instance: scrape-and-labels
+    app.kubernetes.io/name: pgpilot-monitor
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: scrape-and-labels
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: scrape-and-labels
+    release: kube-prometheus-stack
+    team: from-the-service-monitor
+  name: pgpilot-scrape-and-labels
+  namespace: team-pinned
+spec:
+  endpoints:
+  - interval: 1500ms
+    metricRelabelings:
+    - action: replace
+      regex: team-pinned
+      replacement: ""
+      sourceLabels:
+      - exported_namespace
+      targetLabel: exported_namespace
+    port: metrics
+    scrapeTimeout: 1500ms
+  namespaceSelector:
+    matchNames:
+    - team-pinned
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: scrape-and-labels
+      app.kubernetes.io/name: pgpilot-monitor

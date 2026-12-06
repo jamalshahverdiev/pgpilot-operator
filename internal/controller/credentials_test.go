@@ -951,6 +951,41 @@ func TestReconcile_UnusableCredentialsAreReportedAndRetried(t *testing.T) {
 	}
 }
 
+// The token is an annotation of the pod template. An operator that made it
+// differently, of the same Secrets, would replace every collector at its
+// first reconcile after the upgrade, and no test that compares the annotation
+// with what the function returns would notice. These are the values of
+// v1.1.0, written out.
+func TestCredentialsVersion_IsWhatItWas(t *testing.T) {
+	credentials := &corev1.Secret{}
+	credentials.UID, credentials.ResourceVersion = "0f6b1c2e-5d4a-4c3b-9a8f-7e6d5c4b3a29", "48211"
+	certificate := &corev1.Secret{}
+	certificate.UID, certificate.ResourceVersion = "3d2c1b0a-9f8e-4d7c-8b6a-5f4e3d2c1b0a", "7"
+
+	const (
+		ofTheCredentials = "7730b8a07e96498f"
+		ofTheCertificate = "b43eccfa096f6e94"
+		ofBoth           = "c57da8cf04e55630"
+		ofOneFolded      = "91ef703ce54ea17a"
+	)
+	if got := credentialsVersion(credentials); got != ofTheCredentials {
+		t.Errorf("the version of a Secret is %q, and was %q", got, ofTheCredentials)
+	}
+	if got := credentialsVersion(certificate); got != ofTheCertificate {
+		t.Errorf("the version of a Secret is %q, and was %q", got, ofTheCertificate)
+	}
+	// A monitor that mounts a certificate: the credentials first, then
+	// each Secret a certificate comes from.
+	if got := versionOfAll([]string{ofTheCredentials, ofTheCertificate}); got != ofBoth {
+		t.Errorf("the version of the two together is %q, and was %q", got, ofBoth)
+	}
+	// Not the same as the version of the one Secret: a monitor without
+	// certificates must not be given the folded form.
+	if got := versionOfAll([]string{ofTheCredentials}); got != ofOneFolded || got == ofTheCredentials {
+		t.Errorf("one version folded is %q, and was %q", got, ofOneFolded)
+	}
+}
+
 func TestCredentialsVersion(t *testing.T) {
 	secret := func(uid, resourceVersion string, data map[string]string) *corev1.Secret {
 		s := &corev1.Secret{Data: map[string][]byte{}}

@@ -1,0 +1,19 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: tls-ca-only
+spec:
+  database:
+    host: "[2001:db8::10]"
+    database: appdb
+    sslmode: require
+    credentialsSecret:
+      name: pg-creds
+    tls:
+      caSecretRef:
+        name: pg-ca
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
