@@ -19,6 +19,7 @@ limitations under the License.
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -283,6 +284,66 @@ func monitorOfARealDatabase() {
 				"-o", "jsonpath={.status.ready} {.metadata.generation}")
 			g.Expect(err).NotTo(HaveOccurred())
 			g.Expect(ready).To(Equal("true "+generation), "ready, and not changed by anyone")
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+	})
+
+	// Only a cluster has a Deployment controller and a kubelet: that
+	// Recreate is set on the Deployment is shown elsewhere, that it then
+	// never runs two collectors at once is shown here.
+	It("stops its collector before it starts the next one when it asks for Recreate", func() {
+		var before string
+		Eventually(func(g Gomega) { before = collectorPod(g) }).Should(Succeed())
+
+		By("asking for Recreate and for another configuration in one change")
+		_, err := kubectl("patch", "pgpilotmonitor", monitorName, "-n", monitorNamespace, "--type=merge",
+			"-p", `{"spec":{"rollout":{"strategy":"Recreate"},"database":{"customTags":{"env":"recreated"}}}}`)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("counting the collector pods that are not on their way out, until the new one is ready")
+		most, seen := 0, map[string]bool{}
+		Eventually(func(g Gomega) {
+			out, err := kubectl("get", "pods", "-n", monitorNamespace, "-l", "pgpilot.io/monitor="+monitorName,
+				"-o", "json")
+			g.Expect(err).NotTo(HaveOccurred())
+			var pods struct {
+				Items []struct {
+					Metadata struct {
+						Name              string  `json:"name"`
+						DeletionTimestamp *string `json:"deletionTimestamp"`
+					} `json:"metadata"`
+				} `json:"items"`
+			}
+			g.Expect(json.Unmarshal([]byte(out), &pods)).To(Succeed())
+			running := 0
+			for _, pod := range pods.Items {
+				seen[pod.Metadata.Name] = true
+				if pod.Metadata.DeletionTimestamp == nil {
+					running++
+				}
+			}
+			most = max(most, running)
+
+			state, err := kubectl("get", "pgpilotmonitor", monitorName, "-n", monitorNamespace,
+				"-o", "jsonpath={.status.ready} {.status.podName}")
+			g.Expect(err).NotTo(HaveOccurred())
+			ready, pod, _ := strings.Cut(state, " ")
+			g.Expect(ready).To(Equal("true"))
+			g.Expect(pod).NotTo(BeElementOf("", before), "the collector pod is the one from before the change")
+		}, 3*time.Minute, 250*time.Millisecond).Should(Succeed())
+		Expect(most).To(Equal(1), "collector pods at one time; seen in all: %v", seen)
+		Expect(len(seen)).To(BeNumerically(">=", 2), "the old pod and the new one were both seen")
+
+		strategy, err := kubectl("get", "deployment", collectorName, "-n", monitorNamespace,
+			"-o", "jsonpath={.spec.strategy.type} {.spec.strategy.rollingUpdate}")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.TrimSpace(strategy)).To(Equal("Recreate"))
+
+		By("checking that the new collector serves the changed tag")
+		Eventually(func(g Gomega) {
+			metrics, err := scrape()
+			g.Expect(err).NotTo(HaveOccurred())
+			_, labels := sample(g, metrics, "pgwatch_e2e_orders_total")
+			g.Expect(labels).To(ContainSubstring(`env="recreated"`))
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
 	})
 

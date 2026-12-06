@@ -31,6 +31,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -96,6 +98,10 @@ type reconcileHarness struct {
 	deletedIf   []string
 	// applied lists the kinds applied, in order.
 	applied []string
+	// strategy is the strategy of the Deployment, and strategySet whether
+	// an apply of rolloutFieldOwner set it; see applyStrategy.
+	strategy    appsv1.DeploymentStrategy
+	strategySet bool
 }
 
 func newReconcileHarness(t *testing.T, monitor *pgpilotv1.PgpilotMonitor, objs ...client.Object) *reconcileHarness {
@@ -154,18 +160,37 @@ func newReconcileHarness(t *testing.T, monitor *pgpilotv1.PgpilotMonitor, objs .
 					return c.Patch(ctx, obj, patch, opts...)
 				}
 				kind := obj.GetObjectKind().GroupVersionKind().Kind
+				// The strategy of a Deployment is applied on its own, under
+				// a name of its own: told apart here, with what it sets.
+				options := &client.PatchOptions{}
+				options.ApplyOptions(opts)
+				if options.FieldManager == rolloutFieldOwner {
+					kind += "/strategy:" + strategyOf(obj)
+				}
 				h.applied = append(h.applied, kind)
 				if h.applyError != nil {
 					if err := h.applyError(obj); err != nil {
 						return err
 					}
 				}
+				if options.FieldManager == rolloutFieldOwner {
+					return h.applyStrategy(ctx, c, obj)
+				}
 				if err := c.Patch(ctx, obj, patch, opts...); err != nil {
 					return err
 				}
-				if dep, ok := obj.(*appsv1.Deployment); ok && h.deploymentStatus != nil {
-					dep.Status = *h.deploymentStatus.DeepCopy()
-					dep.Status.ObservedGeneration = dep.Generation
+				if dep, ok := obj.(*appsv1.Deployment); ok {
+					// The apply of the Deployment says nothing of the
+					// strategy, and so leaves the one that is there.
+					dep.Spec.Strategy = h.strategy
+					if err := c.Update(ctx, dep); err != nil {
+						return err
+					}
+					dep.ManagedFields = h.strategyEntry()
+					if h.deploymentStatus != nil {
+						dep.Status = *h.deploymentStatus.DeepCopy()
+						dep.Status.ObservedGeneration = dep.Generation
+					}
 				}
 				return nil
 			},
@@ -191,6 +216,62 @@ func newReconcileHarness(t *testing.T, monitor *pgpilotv1.PgpilotMonitor, objs .
 		}).Build()
 	h.r = &PgpilotMonitorReconciler{Client: h.client, Scheme: scheme.Scheme, Recorder: h.recorder}
 	return h
+}
+
+// applyStrategy does what the API server does with an apply of
+// rolloutFieldOwner, as far as the reconciler depends on it: the strategy of
+// the Deployment becomes what is applied, the Deployment carries an entry of
+// that manager from then on, and an apply of nothing gives the strategy back
+// and takes the entry away. The fake client cannot be asked: it does not keep
+// two appliers of one object apart. That a real API server does all of this
+// is what the specs of "Rollout strategy of a collector" show.
+func (h *reconcileHarness) applyStrategy(ctx context.Context, c client.WithWatch, obj client.Object) error {
+	partial := obj.(*unstructured.Unstructured)
+	var dep appsv1.Deployment
+	if err := c.Get(ctx, client.ObjectKeyFromObject(obj), &dep); err != nil {
+		return err
+	}
+	h.strategy, h.strategySet = appsv1.DeploymentStrategy{}, false
+	if applied, found, _ := unstructured.NestedMap(partial.Object, "spec", "strategy"); found {
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(applied, &h.strategy); err != nil {
+			return err
+		}
+		h.strategySet = true
+	}
+	dep.Spec.Strategy = h.strategy
+	if err := c.Update(ctx, &dep); err != nil {
+		return err
+	}
+	dep.ManagedFields = h.strategyEntry()
+	stored, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&dep)
+	if err != nil {
+		return err
+	}
+	partial.Object = stored
+	return nil
+}
+
+// strategyEntry is what the managed fields of the Deployment say of
+// rolloutFieldOwner.
+func (h *reconcileHarness) strategyEntry() []metav1.ManagedFieldsEntry {
+	if !h.strategySet {
+		return nil
+	}
+	return []metav1.ManagedFieldsEntry{{Manager: rolloutFieldOwner, Operation: metav1.ManagedFieldsOperationApply}}
+}
+
+// strategyOf names the strategy an apply of rolloutFieldOwner sets; "none"
+// for the apply that gives the strategy back.
+func strategyOf(obj client.Object) string {
+	partial, isPartial := obj.(*unstructured.Unstructured)
+	if !isPartial {
+		return fmt.Sprintf("a whole %T", obj)
+	}
+	strategy, _, _ := unstructured.NestedString(partial.Object, "spec", "strategy", "type")
+	if strategy == "" {
+		return "none"
+	}
+	return strategy
 }
 
 func (h *reconcileHarness) reconcile() (ctrl.Result, error) {

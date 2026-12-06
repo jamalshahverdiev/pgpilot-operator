@@ -609,6 +609,52 @@ type PgpilotMonitorSpec struct {
 	// +listMapKey=name
 	// +optional
 	Env []EnvVar `json:"env,omitempty"`
+
+	// rollout says how the collector pod is replaced when the monitor, a
+	// metric library it lists or a Secret it reads changes.
+	// +optional
+	Rollout *RolloutSpec `json:"rollout,omitempty"`
+}
+
+// RolloutStrategy names a way to replace the collector pod.
+// +kubebuilder:validation:Enum=RollingUpdate;Recreate
+type RolloutStrategy string
+
+const (
+	// RolloutStrategyRollingUpdate starts the new pod and stops the old one
+	// once the new one is available.
+	RolloutStrategyRollingUpdate RolloutStrategy = "RollingUpdate"
+	// RolloutStrategyRecreate stops the old pod and then starts the new one.
+	RolloutStrategyRecreate RolloutStrategy = "Recreate"
+)
+
+// RolloutSpec says how the collector pod is replaced.
+type RolloutSpec struct {
+	// strategy is the order in which the old pod is stopped and the new one
+	// started.
+	//
+	// "RollingUpdate" starts the new pod first and stops the old one once
+	// the new one is available. For that moment two collectors are
+	// connected to the database, and a gRPC receiver gets every measurement
+	// twice. A change whose pod cannot start (an image that cannot be
+	// pulled, a quota that is used up, no node that takes it) leaves the
+	// collector that runs in place.
+	//
+	// "Recreate" stops the old pod first. The two are never connected at
+	// the same time because of a replacement, at the price of a gap in the
+	// measurements at every one, and of no collector at all while a change
+	// cannot start. It is the choice where the monitoring role has a
+	// CONNECTION LIMIT that two collectors do not fit into. It is no limit
+	// on connections: a pod on a node that cannot be reached, or one that
+	// is slow to stop, can still hold its sessions.
+	//
+	// Left empty, the operator does not set the strategy of the Deployment,
+	// which is RollingUpdate unless something else changed it, and leaves
+	// alone what it finds there.
+	//
+	// Changing it replaces no pod.
+	// +optional
+	Strategy RolloutStrategy `json:"strategy,omitempty"`
 }
 
 // PgpilotMonitorStatus is the observed state of a PgpilotMonitor.
