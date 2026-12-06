@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## v1.2.0
+
+Operator image `v1.2.0`, Helm chart `0.3.0`.
+
 ### Several databases in one monitor
 
 - **New: `spec.additionalDatabases`.** A monitor can read up to eight more
@@ -10,17 +14,15 @@
   database and lists metrics of pgwatch by name, each with its interval
   (`spec.additionalDatabases[].metrics.builtin`); host, port, `sslmode`,
   certificates and credentials are those of `spec.database`. The series of
-  an additional database carry
-  `dbname="<monitor>_<name>"`, and the operator has `instance_up` collected
-  from each. See
+  an additional database carry `dbname="<monitor>_<name>"`, and the operator
+  has `instance_up` collected from each. See
   [crd-reference.md](docs/crd-reference.md#specadditionaldatabases) for
   what is collected where and what it means for the number of connections.
 - An additional database can list metric libraries as well
   (`spec.additionalDatabases[].metrics.fromLibraries`), with or without
-  built-in metrics: their metrics
-  are collected from the databases that list them and from no other. A
-  change of such a library reaches the collector like one of a library of
-  `spec.metrics`.
+  built-in metrics: their metrics are collected from the databases that
+  list them and from no other. A change of such a library reaches the
+  collector like one of a library of `spec.metrics`.
 - A name among the built-in metrics that pgwatch does not have is reported
   as `InvalidMetric`, and so is a name that would mean one statement for one
   database of the monitor and another for the next: the collector has one
@@ -53,6 +55,9 @@ Upgrade notes:
 - The CRDs have to be those of this release before a monitor uses the new
   fields; an operator of an earlier release does not know them and collects
   the database of `spec.database` alone.
+- [docs/upgrading.md](docs/upgrading.md#from-v110-to-v120) has what an
+  upgrade from v1.1.0 does, and what going back to it does to a monitor
+  that uses the new fields.
 
 ### Connections
 
