@@ -13,7 +13,7 @@ This guide walks you through monitoring a local PostgreSQL instance with pgpilot
 
 ```bash
 helm install pgpilot-operator oci://registry-1.docker.io/jamalshahverdiev/pgpilot-operator \
-  --version 0.2.0 \
+  --version 0.3.0 \
   --namespace pgpilot-system --create-namespace
 ```
 

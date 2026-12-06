@@ -8,6 +8,24 @@ is the order to do things in. Each step names the section of
 
 Nothing here is needed for a fresh install.
 
+## From v1.1.0 to v1.2.0
+
+None of the steps below is needed: they are for an operator of v1.0.x.
+v1.2.0 adds fields and changes nothing a monitor of v1.1.0 has.
+
+- Upgrade the CRDs and the operator together, with Helm or with the
+  manifests as described further down. A monitor can use the new fields
+  (`spec.additionalDatabases`, `spec.rollout`, `spec.connections`) once the
+  CRDs are those of v1.2.0.
+- No collector pod is replaced. The operator writes the status of every
+  monitor once, to add `status.databases`.
+- Going back to v1.1.0: its operator does not know the new fields. It
+  renders a monitor that has them without them, so the additional databases
+  of that monitor are no longer collected, a limit of sessions is no longer
+  passed, and its collector pod is replaced; nothing reports it. A rollout
+  strategy that was set stays on the Deployment. See
+  [several-databases.md](several-databases.md#going-back).
+
 ## Before the upgrade
 
 Run these against the cluster while the old operator is still running. Each
