@@ -144,6 +144,17 @@ One Deployment with one replica runs pgwatch for a monitor.
   when nothing answers at all (a NetworkPolicy or firewall that drops the
   packets). A minute outlasts that, so a collector that cannot deliver never
   counts as running, and never takes the place of one that can.
+- **Several databases.** `spec.additionalDatabases` adds sources to the one
+  collector of a monitor: `sources.yaml` then holds the database of
+  `spec.database` under the name of the monitor, and each additional one
+  under `<monitor>_<name>`, with the same server, certificates and
+  credentials. pgwatch gives every source a connection pool and a worker of
+  its own. The collector has one metric registry for all of them, so where
+  the monitor is handed a `metrics.yaml` it holds pgwatch's built-in
+  definitions as well; and it is started with
+  `--instance-level-cache-max-seconds=0`, because the cache pgwatch keeps
+  for metrics of the whole server does not tell the databases of a server
+  apart.
 - **Changes.** A changed configuration, changed credentials or a new image
   replace the pod. Unless the monitor says otherwise (`spec.rollout.strategy:
   Recreate`, which stops the old pod first and accepts a gap for it), the

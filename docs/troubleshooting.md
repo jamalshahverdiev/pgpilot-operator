@@ -29,7 +29,7 @@ error):
 | `GeneratedSecretReferenced` | `spec.database.credentialsSecret`, or a field that names a Secret with a certificate, names `pgpilot-<name>-credentials`, the Secret the operator generates from inline credentials and removes once a monitor has none. Create a Secret of your own under another name, with the same `username` and `password`, and name that; or keep the inline credentials, where the operator is not installed without them (`credentials.inline=false`). Nothing is changed for the monitor until then |
 | `InlineCredentialsDisabled` | The monitor has an inline `username` and `password`, and the operator is installed without the right to write Secrets (`credentials.inline=false` in the chart), see below |
 | `LibraryResolveFailed` | A referenced metric library is missing, see below |
-| `InvalidMetric` | A metric definition, of a library or of the monitor itself, was stored before a validation rule existed and breaks it, see below |
+| `InvalidMetric` | A metric definition, of a library or of the monitor itself, was stored before a validation rule existed and breaks it; or an additional database lists a metric that cannot be collected from it, see below |
 | `InvalidPreset` | See [Monitor reports InvalidPreset](#monitor-reports-invalidpreset) |
 | `ImageNotAllowed` | `spec.image` names an image that is not of a repository the operator is allowed to run, see below. Nothing is rolled out for the monitor until that is changed, and a collector that names such an image is removed |
 | `InvalidName` | The monitor's name does not fit the generated objects, see below |
@@ -217,7 +217,24 @@ Fix: create the library or remove the reference.
 
 ### InvalidMetric
 
-One of the metric definitions the monitor is made of breaks a rule:
+Either an additional database lists a metric that cannot be collected from
+it, or a metric definition breaks a rule.
+
+The message begins with `spec.additionalDatabases cannot be used` for the
+first, and names the database and the metric. The name under
+`spec.additionalDatabases[].metrics.builtin` is
+
+- not a metric of the pgwatch release the operator is built for (a typo, or a
+  metric of another release): pgwatch would skip it without a word,
+- a metric for a connection pooler (`pgbouncer_stats`, `pgpool_stats`, ...),
+- the name of a metric the monitor defines itself, in `spec.metrics.custom`
+  or in a library it lists. A collector has one definition for a name, for
+  all its databases: give the definition of your own another name.
+
+Fix: correct the name. The names are those under `metrics:` in pgwatch's
+[metric registry](https://github.com/cybertec-postgresql/pgwatch/blob/master/internal/metrics/metrics.yaml).
+
+Otherwise one of the metric definitions the monitor is made of breaks a rule:
 
 - a `sqls` key that is not a PostgreSQL major version written as a plain
   integer (`"*"`, `"14.2"`, `"v14"`, `"170000"`),
@@ -805,9 +822,21 @@ missing).
   [Collector still runs an old pgwatch](#collector-still-runs-an-old-pgwatch-after-an-operator-upgrade)
 - `Warning/PodNotReady` — the pod of a monitor that was ready is no longer
   available
-- `Warning/NamespaceTagReplaced` — `spec.database.customTags` has a `namespace`
-  key with another value than the monitor's namespace. The tag is the
-  operator's; the value is not used. Use another key
+- `Warning/NamespaceTagReplaced` — `spec.database.customTags`, or the
+  `customTags` of an additional database, has a `namespace` key with another
+  value than the monitor's namespace. The tag is the operator's; the value is
+  not used. Use another key
+- `Warning/ServerLevelMetric` — an additional database lists a metric that
+  pgwatch marks as one of the whole server (`wal`, `bgwriter`,
+  `replication`, ...). It is collected, and the same numbers are exported
+  once more under the `dbname` of that database. Collect it for
+  `spec.database` alone
+- `Warning/BuiltinMetricsOfTheImage` — a monitor with additional databases
+  and no metric definitions of its own names an image tag of its own in
+  `spec.image.tag`. The collector takes the built-in metrics from the
+  registry inside that image, and the operator checked their names against
+  the release it is built for: a name the image does not have is skipped by
+  pgwatch without a word
 - `Normal/CollectorRemoved` — the Deployment of a monitor that is not
   reconciled to the end was deleted because it names an image that is not of
   a repository the operator is allowed to run

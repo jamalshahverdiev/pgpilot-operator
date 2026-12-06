@@ -6,7 +6,9 @@
 **Short Name:** `pm`
 **Scope:** Namespaced
 
-One PgpilotMonitor creates one pgwatch pod that monitors a single PostgreSQL database.
+One PgpilotMonitor creates one pgwatch pod that monitors a PostgreSQL
+database, and where [`spec.additionalDatabases`](#specadditionaldatabases)
+lists them, more databases of the same server.
 
 A monitor decides what runs in its namespace and which Secrets that reads:
 [security.md](security.md) says what permission to write one amounts to.
@@ -106,6 +108,88 @@ At least one of `preset`, `fromLibraries` or `custom` must be set.
 | `preset` | string | no* | | pgwatch built-in preset, see [presets](#presets). Starts with a lower-case letter, then lower-case letters, digits and `_`; max 63 chars |
 | `fromLibraries` | []LibraryRef | no* | | References to PgpilotMetricLibrary CRs in the same namespace (`name`, max 253 chars). Each library at most once; max 32 |
 | `custom` | []MetricDefinition | no* | | Inline custom metrics (prefer libraries for shared metrics). Names must be unique; max 256 |
+
+### spec.additionalDatabases
+
+More databases of the server of `spec.database`, read by the same collector
+pod: one monitor, one Deployment, one ConfigMap, several databases. At most 8.
+
+```yaml
+spec:
+  database:
+    host: pg1.db.svc
+    database: postgres
+    credentialsSecret: {name: pgwatch-creds}
+  metrics:
+    preset: exhaustive          # belongs to spec.database
+  additionalDatabases:
+    - name: app-a               # series carry dbname="<monitor>_app-a"
+      database: application_a
+      metrics:
+        builtin:
+          - {name: table_stats, interval: 5m}
+          - {name: index_stats, interval: 15m}
+      customTags: {app: a}
+    - name: app-b
+      database: application_b
+      metrics:
+        builtin:
+          - {name: table_stats, interval: 10m}
+```
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `name` | string | yes | | Tells the databases of the monitor apart, and is part of the `dbname` label of the series: `<monitor>_<name>`. Lower-case letters, digits, `-` and `_`, starting and ending with a letter or digit; max 63 chars; each name once. Changing it starts new series |
+| `database` | string | yes | | Name of the database on the server of `spec.database`. 1-63 chars. Each database once, and not the one of `spec.database` |
+| `metrics.builtin` | []BuiltinMetric | yes | | What is collected from this database: metrics of pgwatch by name, 1 to 64, each name once |
+| `metrics.builtin[].name` | string | yes | | Name of a metric in pgwatch's registry, such as `table_stats`. A lower-case identifier, max 63 chars |
+| `metrics.builtin[].interval` | duration | yes | | How often it is collected, such as `5m`. At least `1s` |
+| `customTags` | map[string]string | no | | Labels of the series of this database, on top of `spec.database.customTags`; where both have a key, the value given here is used. The same keys are refused as there. Max 32 |
+
+**What is shared.** Host, port, `sslmode`, certificates and credentials are
+those of `spec.database`, and cannot differ. A database on another server, or
+one that is read as another role, is another monitor. The role has to be
+allowed to connect to each database (`CONNECT`, and a line in `pg_hba.conf`
+that matches it).
+
+**What is collected where.** `spec.metrics` belongs to `spec.database`, and
+that is the place for what describes the whole server: WAL, replication,
+checkpoints, the settings. An additional database lists what differs from one
+database to the next, such as the statistics of tables and indexes. It has no
+preset, because every preset of pgwatch holds metrics of the whole server,
+which would be collected and exported once more for each database. A metric
+pgwatch marks as one of the whole server is collected where it is listed all
+the same, and the operator says so in a `ServerLevelMetric` event.
+
+The names are checked against the registry of the pgwatch release the
+operator is built for. One it does not have, one that belongs to a connection
+pooler (`pgbouncer_stats`, ...), and one that the monitor itself defines in
+`spec.metrics.custom` or in a library it lists, is reported as
+[`InvalidMetric`](troubleshooting.md#invalidmetric): a collector has one
+definition for a name. pgwatch collects a metric only from PostgreSQL versions
+it has a statement for and says nothing where it has none;
+`autovacuum_scores`, for one, exists from PostgreSQL 19.
+
+**Series.** The series of an additional database carry
+`dbname="<monitor>_<name>"` and the `namespace` of the monitor. The name of a
+monitor has no underscore, so such a `dbname` is never that of another
+monitor. The operator has `instance_up` collected from every additional
+database, every minute unless the entry lists it with an interval of its own:
+`pgwatch_instance_up{dbname="<monitor>_<name>"}` says whether that database
+can be reached.
+
+**Connections.** Every database is a connection pool of its own in the
+collector: at least one session each, and at most as many as pgwatch opens
+for one database at a time, which is 4 unless `PW_MAX_PARALLEL_CONNECTIONS_PER_DB`
+in `spec.env` says otherwise (that number holds for every database of the
+collector; pgwatch has no limit for one of them). A monitor with two
+additional databases can therefore hold up to 12 sessions of its role, and 24
+while its pod is being replaced, unless
+[`spec.rollout.strategy`](#specrollout) is `Recreate`.
+
+**Changes.** Adding, changing or removing a database replaces the collector
+pod, and with it the collection from all of them. The order of the list does
+not matter.
 
 ### spec.sinks
 

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Several databases in one monitor
+
+- **New: `spec.additionalDatabases`.** A monitor can read up to eight more
+  databases of the server of `spec.database` with its one collector pod,
+  instead of one monitor, and one pod, for each database. An entry names the
+  database and lists metrics of pgwatch by name, each with its interval
+  (`spec.additionalDatabases[].metrics.builtin`); host, port, `sslmode`,
+  certificates and credentials are those of `spec.database`. The series of
+  an additional database carry
+  `dbname="<monitor>_<name>"`, and the operator has `instance_up` collected
+  from each. See
+  [crd-reference.md](docs/crd-reference.md#specadditionaldatabases) for
+  what is collected where and what it means for the number of connections.
+- A name in that list that pgwatch does not have, or that the
+  monitor defines itself, is reported as `InvalidMetric`; a metric of the
+  whole server listed for an additional database is collected and said in a
+  `ServerLevelMetric` event.
+- A monitor without additional databases is rendered as before.
+
 ### How the collector pod is replaced
 
 - **New: `spec.rollout.strategy`.** `Recreate` stops the collector pod

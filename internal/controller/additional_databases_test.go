@@ -1,0 +1,531 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+
+	pgpilotv1 "github.com/jamalshahverdiev/pgpilot-operator/api/v1"
+	"github.com/jamalshahverdiev/pgpilot-operator/internal/builder"
+)
+
+func unitDatabase(name, database string, metrics ...string) pgpilotv1.AdditionalDatabase {
+	entry := pgpilotv1.AdditionalDatabase{Name: name, Database: database}
+	for _, metric := range metrics {
+		entry.Metrics.Builtin = append(entry.Metrics.Builtin,
+			pgpilotv1.BuiltinMetric{Name: metric, Interval: metav1.Duration{Duration: 5 * time.Minute}})
+	}
+	return entry
+}
+
+// eventsOf returns the events of one reason that were recorded since the
+// last time anyone looked.
+func eventsOf(h *reconcileHarness, reason string) []string {
+	var out []string
+	for _, event := range drain(h.recorder) {
+		if strings.HasPrefix(event, "Warning "+reason+" ") {
+			out = append(out, event)
+		}
+	}
+	return out
+}
+
+func TestReconcile_AdditionalDatabasesAreSourcesOfTheOneCollector(t *testing.T) {
+	monitor := unitMonitor()
+	monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+		unitDatabase("app-b", "application_b", "table_stats"),
+		unitDatabase("app-a", "application_a", "table_stats", "index_stats"),
+	}
+	h := newReconcileHarness(t, monitor, unitSecret())
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	// One of each, as for a monitor of one database.
+	for _, kind := range []string{"ConfigMap", "Deployment", "Service"} {
+		if got := len(slices.DeleteFunc(slices.Clone(h.applied), func(applied string) bool { return applied != kind })); got != 1 {
+			t.Errorf("%d objects of kind %s applied, want one: %v", got, kind, h.applied)
+		}
+	}
+	var sources []struct {
+		Name string `json:"name"`
+	}
+	if err := yaml.Unmarshal([]byte(h.storedConfigMap().Data[builder.SourcesKey]), &sources); err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(sources))
+	for _, source := range sources {
+		names = append(names, source.Name)
+	}
+	if want := []string{"db", "db_app-a", "db_app-b"}; !slices.Equal(names, want) {
+		t.Errorf("the sources of the collector are %v, want %v", names, want)
+	}
+	if args := h.storedDeployment().Spec.Template.Spec.Containers[0].Args; !slices.Contains(args,
+		"--instance-level-cache-max-seconds=0") {
+		t.Errorf("the collector of several databases keeps pgwatch's cache between them: %v", args)
+	}
+	h.expectCondition("ConfigGenerated", metav1.ConditionTrue, "ConfigMapUpdated", ", 3 databases")
+	if events := drain(h.recorder); slices.ContainsFunc(events, func(e string) bool { return strings.HasPrefix(e, "Warning ") }) {
+		t.Errorf("warnings for a monitor there is nothing to say about: %q", events)
+	}
+}
+
+// The message of a monitor of one database is in the status of every stored
+// monitor: it stays what it was.
+func TestReconcile_TheConfigurationOfOneDatabaseIsAnnouncedAsBefore(t *testing.T) {
+	h := newReconcileHarness(t, unitMonitor(), unitSecret())
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	name := h.storedConfigMap().Name
+	for _, condition := range h.monitor().Status.Conditions {
+		if condition.Type != "ConfigGenerated" {
+			continue
+		}
+		want := fmt.Sprintf("ConfigMap %s up to date (hash=%s)", name, h.monitor().Status.ConfigHash[:12])
+		if condition.Message != want {
+			t.Errorf("ConfigGenerated says %q, want %q", condition.Message, want)
+		}
+		return
+	}
+	t.Error("no ConfigGenerated condition")
+}
+
+func TestReconcile_AnAdditionalDatabaseThatCannotBeCollected(t *testing.T) {
+	const consequence = "Nothing is changed for this monitor until that is corrected"
+
+	t.Run("a name pgwatch does not have", func(t *testing.T) {
+		monitor := unitMonitor()
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+			unitDatabase("app", "application", "table_stats", "tabel_stats"),
+		}
+		h := newReconcileHarness(t, monitor, unitSecret())
+		result, err := h.reconcile()
+		// A mistake in the monitor: trying again cannot fix it.
+		if err != nil || result != (ctrl.Result{}) || len(h.applied) != 0 {
+			t.Errorf("got %+v, %v, applied %v; want nothing applied and no other look", result, err, h.applied)
+		}
+		want := `spec.additionalDatabases cannot be used: additional database "app": "tabel_stats" is not a metric ` +
+			"of pgwatch " + builder.PgwatchVersion
+		h.expectCondition("Ready", metav1.ConditionFalse, "InvalidMetric", want)
+		h.expectCondition("Ready", metav1.ConditionFalse, "InvalidMetric", consequence)
+		h.expectCondition("ConfigGenerated", metav1.ConditionFalse, "InvalidMetric", want)
+	})
+
+	// One registry for the collector: the definition of the library would
+	// be what the additional database gets under the built-in name.
+	t.Run("a built-in name the monitor defines itself", func(t *testing.T) {
+		monitor := monitorUsing("own")
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{unitDatabase("app", "application", "table_stats")}
+		h := newReconcileHarness(t, monitor, unitSecret(), unitLibrary("own", usableMetric("table_stats")))
+		if result, err := h.reconcile(); err != nil || result != (ctrl.Result{}) || len(h.applied) != 0 {
+			t.Errorf("got %+v, %v, applied %v", result, err, h.applied)
+		}
+		h.expectCondition("Ready", metav1.ConditionFalse, "InvalidMetric",
+			`additional database "app": "table_stats" is also the name of a metric this monitor defines itself`)
+	})
+
+	// What is wrong with a definition is said first: it is what the
+	// comparison above would be made with.
+	t.Run("after the definitions of the monitor", func(t *testing.T) {
+		monitor := monitorUsing("broken")
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{unitDatabase("app", "application", "nothing")}
+		h := newReconcileHarness(t, monitor, unitSecret(), unitLibrary("broken", wildcardMetric("queue_depth")))
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		h.expectCondition("Ready", metav1.ConditionFalse, "InvalidMetric", "PgpilotMetricLibrary broken cannot be used")
+	})
+}
+
+func TestReconcile_WhatIsSaidAboutAdditionalDatabases(t *testing.T) {
+	t.Run("metrics of the whole server", func(t *testing.T) {
+		monitor := unitMonitor()
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+			unitDatabase("app", "application", "table_stats", "wal", "datfrozenxid", "bgwriter"),
+		}
+		h := newReconcileHarness(t, monitor, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		// It is collected all the same: the series are there twice, which
+		// is no reason to stop a collector.
+		h.expectCondition("ConfigGenerated", metav1.ConditionTrue, "ConfigMapUpdated", "")
+		events := eventsOf(h, "ServerLevelMetric")
+		if len(events) != 1 || !strings.Contains(events[0], "whole server: bgwriter (app), wal (app). They are") {
+			t.Errorf("events %q", events)
+		}
+		// Once for a configuration, not at every look.
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if again := eventsOf(h, "ServerLevelMetric"); len(again) != 0 {
+			t.Errorf("said again: %q", again)
+		}
+	})
+
+	t.Run("a long list of them is cut", func(t *testing.T) {
+		monitor := unitMonitor()
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+			unitDatabase("a", "one", "archiver", "bgwriter", "recovery", "replication", "wal"),
+			unitDatabase("b", "two", "archiver", "bgwriter", "recovery", "replication", "wal"),
+		}
+		h := newReconcileHarness(t, monitor, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		events := eventsOf(h, "ServerLevelMetric")
+		if len(events) != 1 || !strings.Contains(events[0], "recovery (b) and 2 more. They are") {
+			t.Errorf("events %q", events)
+		}
+	})
+
+	t.Run("a namespace tag of its own", func(t *testing.T) {
+		monitor := unitMonitor()
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+			unitDatabase("mine", "one", "table_stats"), unitDatabase("fine", "two", "table_stats"),
+		}
+		monitor.Spec.AdditionalDatabases[0].CustomTags = map[string]string{"namespace": "billing"}
+		monitor.Spec.AdditionalDatabases[1].CustomTags = map[string]string{"namespace": "team", "app": "b"}
+		h := newReconcileHarness(t, monitor, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		events := eventsOf(h, "NamespaceTagReplaced")
+		if len(events) != 1 ||
+			!strings.Contains(events[0], `customTags.namespace of the additional database "mine" is "billing"`) ||
+			!strings.Contains(events[0], `the namespace of the monitor, "team"`) {
+			t.Errorf("events %q", events)
+		}
+	})
+
+	t.Run("built-in metrics from the registry of another image", func(t *testing.T) {
+		said := func(monitor *pgpilotv1.PgpilotMonitor, objs ...client.Object) []string {
+			h := newReconcileHarness(t, monitor, append(objs, unitSecret())...)
+			if _, err := h.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			h.expectCondition("ConfigGenerated", metav1.ConditionTrue, "ConfigMapUpdated", "")
+			return eventsOf(h, "BuiltinMetricsOfTheImage")
+		}
+		pinned := unitMonitor()
+		pinned.Spec.Image.Tag = "5.1.0"
+		pinned.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{unitDatabase("app", "application", "table_stats")}
+		if events := said(pinned); len(events) != 1 || !strings.Contains(events[0], `spec.image.tag is "5.1.0"`) ||
+			!strings.Contains(events[0], "against pgwatch "+builder.PgwatchVersion) {
+			t.Errorf("events %q", events)
+		}
+
+		// With metrics of its own the collector is handed the registry the
+		// names were checked against.
+		ownFile := monitorUsing("own")
+		ownFile.Spec.Image.Tag = "5.1.0"
+		ownFile.Spec.AdditionalDatabases = pinned.Spec.AdditionalDatabases
+		if events := said(ownFile, unitLibrary("own", usableMetric("queue_depth"))); len(events) != 0 {
+			t.Errorf("said for a monitor that is handed the registry: %q", events)
+		}
+		oneDatabase := unitMonitor()
+		oneDatabase.Spec.Image.Tag = "5.1.0"
+		if events := said(oneDatabase); len(events) != 0 {
+			t.Errorf("said for a monitor of one database: %q", events)
+		}
+	})
+}
+
+// What the API server refuses of spec.additionalDatabases, and what it
+// takes: both sides of every limit.
+var _ = Describe("Additional databases in the API", func() {
+	var ns string
+
+	BeforeEach(func() { ns = testNamespace("test-databases-") })
+
+	metric := func(name, interval string) map[string]any {
+		return map[string]any{"name": name, "interval": interval}
+	}
+	database := func(name, database string, metrics ...any) map[string]any {
+		if metrics == nil {
+			metrics = []any{metric("table_stats", "5m")}
+		}
+		return map[string]any{"name": name, "database": database, "metrics": map[string]any{"builtin": metrics}}
+	}
+	monitorWith := func(databases ...any) *unstructured.Unstructured {
+		return withSpec(minimalMonitor(ns, "several"), databases, "additionalDatabases")
+	}
+	accepted := func(obj *unstructured.Unstructured) {
+		GinkgoHelper()
+		Expect(k8sClient.Create(context.TODO(), obj, client.DryRunAll, client.FieldValidation("Strict"))).To(Succeed())
+	}
+
+	It("takes a monitor at every limit", func() {
+		metrics := make([]any, 0, 64)
+		for i := range 64 {
+			metrics = append(metrics, metric(fmt.Sprintf("m%02d_%s", i, strings.Repeat("x", 59)), "1s"))
+		}
+		tags := map[string]any{}
+		for i := range 32 {
+			tags[fmt.Sprintf("tag_%02d", i)] = strings.Repeat("v", 63)
+		}
+		databases := make([]any, 0, 8)
+		for i := range 8 {
+			entry := database(fmt.Sprintf("d%d%s", i, strings.Repeat("a", 61)),
+				fmt.Sprintf("%d%s", i, strings.Repeat("ö", 31)), metrics...)
+			entry["customTags"] = tags
+			databases = append(databases, entry)
+		}
+		accepted(monitorWith(databases...))
+	})
+
+	It("takes no list and an empty one", func() {
+		accepted(minimalMonitor(ns, "one-database"))
+		accepted(monitorWith())
+	})
+
+	It("takes at most eight", func() {
+		databases := make([]any, 0, 9)
+		for i := range 9 {
+			databases = append(databases, database(fmt.Sprintf("d%d", i), fmt.Sprintf("database_%d", i)))
+		}
+		accepted(monitorWith(databases[:8]...))
+		expectInvalid(monitorWith(databases...), "spec.additionalDatabases", "must have at most 8 items")
+	})
+
+	It("refuses a name twice, a database twice, and the database of spec.database", func() {
+		expectInvalid(monitorWith(database("app", "one"), database("app", "two")),
+			"spec.additionalDatabases[1]", "Duplicate value")
+		expectInvalid(monitorWith(database("a", "same"), database("b", "same")), "a database can be listed only once")
+		expectInvalid(monitorWith(database("again", "appdb")),
+			"additionalDatabases must not name the database of spec.database, which is collected already")
+		// Another database of a name that differs in case is another
+		// database to PostgreSQL.
+		accepted(monitorWith(database("a", "Same"), database("b", "same"), database("c", "APPDB")))
+	})
+
+	DescribeTable("refuses a name that cannot be part of a source name",
+		func(name string) {
+			expectInvalid(monitorWith(database(name, "one")), "spec.additionalDatabases[0].name")
+		},
+		Entry("empty", ""),
+		Entry("a variable of the environment to pgwatch", "$HOME"),
+		Entry("upper case", "App"),
+		Entry("a space", "app a"),
+		Entry("a dot", "app.a"),
+		Entry("a leading underscore", "_app"),
+		Entry("a trailing dash", "app-"),
+		Entry("64 characters", strings.Repeat("a", 64)),
+	)
+
+	DescribeTable("takes a name of lower-case letters, digits, dashes and underscores",
+		func(name string) { accepted(monitorWith(database(name, "one"))) },
+		Entry("one character", "a"),
+		Entry("a digit first", "0app"),
+		Entry("dashes and underscores inside", "app_a-1"),
+		Entry("63 characters", strings.Repeat("a", 63)),
+	)
+
+	It("refuses a database without a name of its own or without a database", func() {
+		expectInvalid(monitorWith(map[string]any{"database": "one", "metrics": database("x", "y")["metrics"]}),
+			"spec.additionalDatabases[0].name", "Required value")
+		expectInvalid(monitorWith(map[string]any{"name": "app", "metrics": database("x", "y")["metrics"]}),
+			"spec.additionalDatabases[0].database", "Required value")
+		expectInvalid(monitorWith(database("app", "")), "spec.additionalDatabases[0].database")
+		expectInvalid(monitorWith(database("app", strings.Repeat("d", 64))), "spec.additionalDatabases[0].database")
+	})
+
+	It("refuses a database that collects nothing", func() {
+		expectInvalid(monitorWith(map[string]any{"name": "app", "database": "one"}),
+			"spec.additionalDatabases[0].metrics", "Required value")
+		expectInvalid(monitorWith(map[string]any{"name": "app", "database": "one", "metrics": map[string]any{}}),
+			"spec.additionalDatabases[0].metrics.builtin", "Required value")
+		expectInvalid(monitorWith(map[string]any{
+			"name": "app", "database": "one", "metrics": map[string]any{"builtin": []any{}},
+		}), "spec.additionalDatabases[0].metrics.builtin", "at least 1 items")
+	})
+
+	It("refuses a preset and definitions of its own for an additional database", func() {
+		for _, field := range []string{"preset", "custom"} {
+			entry := database("app", "one")
+			entry["metrics"].(map[string]any)[field] = "basic"
+			err := k8sClient.Create(context.TODO(), monitorWith(entry), client.DryRunAll, client.FieldValidation("Strict"))
+			Expect(err).To(MatchError(ContainSubstring(`unknown field "spec.additionalDatabases[0].metrics.` + field + `"`)))
+		}
+	})
+
+	It("holds the metrics of a database to a name each, an interval each, and sixty-four", func() {
+		expectInvalid(monitorWith(database("app", "one", metric("table_stats", "5m"), metric("table_stats", "1m"))),
+			"spec.additionalDatabases[0].metrics.builtin[1]", "Duplicate value")
+		expectInvalid(monitorWith(database("app", "one", map[string]any{"name": "table_stats"})),
+			"spec.additionalDatabases[0].metrics.builtin[0].interval", "Required value")
+		expectInvalid(monitorWith(database("app", "one", metric("table_stats", "500ms"))),
+			"interval must be a duration of at least 1s")
+		expectInvalid(monitorWith(database("app", "one", metric("table_stats", "soon"))),
+			"spec.additionalDatabases[0].metrics.builtin[0].interval")
+		expectInvalid(monitorWith(database("app", "one", metric("Table-Stats", "5m"))),
+			"spec.additionalDatabases[0].metrics.builtin[0].name")
+		expectInvalid(monitorWith(database("app", "one", metric(strings.Repeat("m", 64), "5m"))),
+			"spec.additionalDatabases[0].metrics.builtin[0].name")
+		metrics := make([]any, 0, 65)
+		for i := range 65 {
+			metrics = append(metrics, metric(fmt.Sprintf("metric_%d", i), "5m"))
+		}
+		expectInvalid(monitorWith(database("app", "one", metrics...)), "must have at most 64 items")
+	})
+
+	It("holds the tags of a database to the keys of spec.database.customTags", func() {
+		for _, key := range []string{"", "__name__", "dbname"} {
+			entry := database("app", "one")
+			entry["customTags"] = map[string]any{key: "x"}
+			expectInvalid(monitorWith(entry), "customTags keys must not be empty, must not start with __ and must not be dbname")
+		}
+		tags := map[string]any{}
+		for i := range 33 {
+			tags[fmt.Sprintf("tag_%d", i)] = "x"
+		}
+		entry := database("app", "one")
+		entry["customTags"] = tags
+		expectInvalid(monitorWith(entry), "spec.additionalDatabases[0].customTags", "must have at most 32 items")
+	})
+})
+
+var _ = Describe("A monitor of several databases", func() {
+	var ns string
+
+	BeforeEach(func() {
+		ns = testNamespace("test-several-")
+		secret := &corev1.Secret{StringData: map[string]string{"username": "pgwatch", "password": "secret"}}
+		secret.Name, secret.Namespace = "pg-creds", ns
+		createForSpec(secret)
+	})
+
+	database := func(name, database, interval string) map[string]any {
+		return map[string]any{"name": name, "database": database, "metrics": map[string]any{
+			"builtin": []any{map[string]any{"name": "table_stats", "interval": interval}},
+		}}
+	}
+
+	It("is one collector, replaced when a database is added, changed or removed, and not when one is moved", func() {
+		monitor := withSpec(minimalMonitor(ns, "several"),
+			[]any{database("app-b", "application_b", "10m"), database("app-a", "application_a", "5m")},
+			"additionalDatabases")
+		createForSpec(monitor)
+		key := client.ObjectKeyFromObject(monitor)
+
+		// configuration returns the name of the ConfigMap the collector
+		// mounts, once the monitor of this generation has been rendered.
+		configuration := func(g Gomega) (string, string) {
+			var stored pgpilotv1.PgpilotMonitor
+			g.Expect(k8sClient.Get(context.TODO(), key, &stored)).To(Succeed())
+			g.Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+			config, err := mountedConfigMap(k8sClient, key)
+			g.Expect(err).NotTo(HaveOccurred())
+			var dep appsv1.Deployment
+			g.Expect(k8sClient.Get(context.TODO(),
+				types.NamespacedName{Name: "pgpilot-several", Namespace: ns}, &dep)).To(Succeed())
+			g.Expect(dep.Spec.Template.Annotations[builder.AnnotationConfigHash]).To(Equal(stored.Status.ConfigHash))
+			g.Expect(dep.Spec.Template.Spec.Containers[0].Args).To(ContainElement("--instance-level-cache-max-seconds=0"))
+			return config.Name, config.Data[builder.SourcesKey]
+		}
+		setDatabases := func(databases ...any) {
+			GinkgoHelper()
+			Eventually(func(g Gomega) {
+				stored := &unstructured.Unstructured{}
+				stored.SetGroupVersionKind(pgpilotv1.GroupVersion.WithKind("PgpilotMonitor"))
+				g.Expect(k8sClient.Get(context.TODO(), key, stored)).To(Succeed())
+				g.Expect(unstructured.SetNestedSlice(stored.Object, databases, "spec", "additionalDatabases")).To(Succeed())
+				g.Expect(k8sClient.Update(context.TODO(), stored)).To(Succeed())
+			}, timeout, interval).Should(Succeed())
+		}
+
+		var first, sources string
+		Eventually(func(g Gomega) { first, sources = configuration(g) }, timeout, interval).Should(Succeed())
+		Expect(sources).To(And(
+			ContainSubstring("name: several\n"), ContainSubstring("name: several_app-a\n"),
+			ContainSubstring("name: several_app-b\n"), ContainSubstring("/application_a?"),
+			ContainSubstring("/application_b?"), ContainSubstring("instance_up: 60")))
+
+		var deployments appsv1.DeploymentList
+		Expect(k8sClient.List(context.TODO(), &deployments, client.InNamespace(ns))).To(Succeed())
+		Expect(deployments.Items).To(HaveLen(1), "one collector for the three databases")
+
+		By("moving a database in the list")
+		setDatabases(database("app-a", "application_a", "5m"), database("app-b", "application_b", "10m"))
+		Eventually(func(g Gomega) { _, _ = configuration(g) }, timeout, interval).Should(Succeed())
+		Consistently(func(g Gomega) string {
+			name, _ := configuration(g)
+			return name
+		}, "2s", interval).Should(Equal(first), "another order of the list is another configuration")
+		var stored appsv1.Deployment
+		Expect(k8sClient.Get(context.TODO(), types.NamespacedName{Name: "pgpilot-several", Namespace: ns}, &stored)).
+			To(Succeed())
+		Expect(stored.Generation).To(Equal(int64(1)), "the Deployment was written to for a list in another order")
+
+		By("changing an interval")
+		setDatabases(database("app-a", "application_a", "1m"), database("app-b", "application_b", "10m"))
+		var second string
+		Eventually(func(g Gomega) {
+			second, sources = configuration(g)
+			g.Expect(second).NotTo(Equal(first))
+		}, timeout, interval).Should(Succeed())
+		Expect(sources).To(ContainSubstring("table_stats: 60"))
+
+		By("adding a database")
+		setDatabases(database("app-a", "application_a", "1m"), database("app-b", "application_b", "10m"),
+			database("app-c", "application_c", "10m"))
+		var third string
+		Eventually(func(g Gomega) {
+			third, sources = configuration(g)
+			g.Expect(third).NotTo(BeElementOf(first, second))
+		}, timeout, interval).Should(Succeed())
+		Expect(sources).To(ContainSubstring("name: several_app-c\n"))
+
+		By("removing the databases again")
+		Eventually(func(g Gomega) {
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(pgpilotv1.GroupVersion.WithKind("PgpilotMonitor"))
+			g.Expect(k8sClient.Get(context.TODO(), key, stored)).To(Succeed())
+			unstructured.RemoveNestedField(stored.Object, "spec", "additionalDatabases")
+			g.Expect(k8sClient.Update(context.TODO(), stored)).To(Succeed())
+		}, timeout, interval).Should(Succeed())
+		Eventually(func(g Gomega) {
+			var stored pgpilotv1.PgpilotMonitor
+			g.Expect(k8sClient.Get(context.TODO(), key, &stored)).To(Succeed())
+			g.Expect(stored.Status.ObservedGeneration).To(Equal(stored.Generation))
+			config, err := mountedConfigMap(k8sClient, key)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(config.Data[builder.SourcesKey]).NotTo(ContainSubstring("several_"))
+			var dep appsv1.Deployment
+			g.Expect(k8sClient.Get(context.TODO(),
+				types.NamespacedName{Name: "pgpilot-several", Namespace: ns}, &dep)).To(Succeed())
+			g.Expect(dep.Spec.Template.Spec.Containers[0].Args).NotTo(
+				ContainElement("--instance-level-cache-max-seconds=0"))
+		}, timeout, interval).Should(Succeed())
+	})
+})

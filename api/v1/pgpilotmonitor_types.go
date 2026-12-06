@@ -535,15 +535,111 @@ type ServiceMonitorSpec struct {
 	Labels map[string]LabelValue `json:"labels,omitempty"`
 }
 
+// AdditionalDatabase is one more database of the server of spec.database
+// that the collector of the monitor reads.
+type AdditionalDatabase struct {
+	// name tells the databases of the monitor apart. The measurements of
+	// this one carry the label `dbname` with the value
+	// `<name of the monitor>_<name>`, which no monitor and no other
+	// database of a monitor in the namespace can have: the name of a
+	// monitor has no underscore. Changing the name starts new series and
+	// ends the ones there were.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$`
+	Name string `json:"name"`
+
+	// database is the name of the database, on the server of
+	// spec.database. The role of the monitor has to be allowed to connect
+	// to it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	Database string `json:"database"`
+
+	// metrics selects what is collected from this database.
+	Metrics AdditionalDatabaseMetrics `json:"metrics"`
+
+	// customTags are added to the measurements of this database, on top of
+	// spec.database.customTags; where both have a key, the value given
+	// here is used. The same keys are refused as there, and `namespace` is
+	// the operator's here too.
+	// +kubebuilder:validation:MaxProperties=32
+	// +kubebuilder:validation:XValidation:rule="self.all(k, size(k) > 0 && !k.startsWith('__') && k != 'dbname')",message="customTags keys must not be empty, must not start with __ and must not be dbname"
+	// +optional
+	CustomTags map[string]string `json:"customTags,omitempty"`
+}
+
+// AdditionalDatabaseMetrics selects what is collected from an additional
+// database.
+type AdditionalDatabaseMetrics struct {
+	// builtin lists metrics of pgwatch by name, each with the interval it
+	// is collected at. There is no preset here: every preset of pgwatch
+	// holds metrics of the whole server, which spec.database collects
+	// already and which would be exported once more for each database.
+	//
+	// The names are those of the pgwatch release the operator is built
+	// for; one it does not have is reported as InvalidMetric. pgwatch
+	// collects a metric only from a PostgreSQL version it has a statement
+	// for, and says nothing where it has none.
+	//
+	// The operator adds `instance_up`, every minute, unless it is listed:
+	// the series that says a database can be reached.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=map
+	// +listMapKey=name
+	Builtin []BuiltinMetric `json:"builtin"`
+}
+
+// BuiltinMetric names a metric of pgwatch's registry.
+type BuiltinMetric struct {
+	// name of the metric in pgwatch's registry, such as `table_stats`.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z_][a-z0-9_]*$`
+	Name string `json:"name"`
+
+	// interval is how often the metric is collected, such as 5m. It is
+	// required: there is no preset to take one from.
+	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1s')",message="interval must be a duration of at least 1s, e.g. 30s, 5m or 1h"
+	Interval metav1.Duration `json:"interval"`
+}
+
 // PgpilotMonitorSpec defines the desired state of a PgpilotMonitor.
 // One PgpilotMonitor produces exactly one pgwatch Deployment (1 replica)
 // plus its ConfigMap and Service.
+// +kubebuilder:validation:XValidation:rule="!has(self.additionalDatabases) || self.additionalDatabases.all(a, a.database != self.database.database)",message="additionalDatabases must not name the database of spec.database, which is collected already"
 type PgpilotMonitorSpec struct {
 	// database is the PostgreSQL target pgwatch will monitor.
 	Database DatabaseRef `json:"database"`
 
 	// metrics selects what pgwatch collects.
 	Metrics MetricsSpec `json:"metrics"`
+
+	// additionalDatabases are more databases of the same server, read by
+	// the same collector pod over connections of their own: one monitor,
+	// one pod, several databases. Host, port, sslmode, certificates and
+	// credentials are those of spec.database and cannot differ; a database
+	// on another server, or read as another role, is another monitor.
+	//
+	// spec.database stays the database that spec.metrics belongs to, and
+	// the place for what describes the whole server (WAL, replication,
+	// checkpoints, ...). An additional database lists the metrics that
+	// differ between databases, such as table and index statistics.
+	//
+	// Every database is at least one more connection of the collector,
+	// and up to as many as pgwatch opens for one database at a time (four
+	// unless PW_MAX_PARALLEL_CONNECTIONS_PER_DB says otherwise in
+	// spec.env). While the pod is being replaced there are two collectors
+	// unless spec.rollout.strategy is Recreate.
+	//
+	// Adding, changing or removing a database replaces the collector pod.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, b.database == a.database))",message="a database can be listed only once"
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	AdditionalDatabases []AdditionalDatabase `json:"additionalDatabases,omitempty"`
 
 	// sinks configures where measurements go. At least one sink must be
 	// enabled.

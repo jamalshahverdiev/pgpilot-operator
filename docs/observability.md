@@ -25,6 +25,9 @@ Works out of the box with vmagent, Prometheus with `kubernetes_sd_configs`, and 
 
 Every series of a monitored database carries two labels that say whose it is:
 `dbname`, the name of the monitor, and `namespace`, the namespace it is in.
+For a database under `spec.additionalDatabases` the `dbname` is
+`<monitor>_<name>`, the name of the monitor and the name of the entry; a
+selector for everything one monitor collects is `dbname=~"<monitor>(_.+)?"`.
 pgwatch sets both, so they are there however the pod is scraped. (Its own
 `pgwatch_exporter_*` series carry neither. A metric of yours with a
 `tag_namespace` column has that column's value in `namespace` instead.)

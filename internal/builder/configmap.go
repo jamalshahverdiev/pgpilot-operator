@@ -55,7 +55,7 @@ func BuildConfigMap(
 	// without: it then runs on the definitions of the pgwatch release its
 	// image holds, whichever that is, and its ConfigMap stays small.
 	if NeedsMetricsFile(merged) {
-		metricsYAML, err := renderMetrics(merged)
+		metricsYAML, err := renderMetricsFile(merged, needsBuiltinRegistry(monitor, merged))
 		if err != nil {
 			return nil, "", fmt.Errorf("render metrics.yaml: %w", err)
 		}
@@ -171,7 +171,9 @@ func renderSources(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) (str
 		src.CustomMetrics = merged.Intervals
 	}
 
-	out, err := yaml.Marshal([]pgwatchSource{src})
+	// The database of spec.database first, as the only source there was;
+	// then the additional ones.
+	out, err := yaml.Marshal(append([]pgwatchSource{src}, additionalSources(monitor)...))
 	if err != nil {
 		return "", err
 	}
@@ -263,12 +265,25 @@ func NeedsMetricsFile(merged MergedMetrics) bool {
 // (see renderSources), and without the built-in definitions pgwatch would
 // find none for them.
 func renderMetrics(merged MergedMetrics) (string, error) {
+	return renderMetricsFile(merged, merged.Preset != "")
+}
+
+// needsBuiltinRegistry reports whether the metrics.yaml of a monitor has to
+// hold the built-in registry next to the monitor's own definitions: when a
+// source of the collector lists built-in metrics by name. That is a monitor
+// with a preset, and one with additional databases, whose metrics are
+// built-in ones and which the operator gives instance_up.
+func needsBuiltinRegistry(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) bool {
+	return merged.Preset != "" || HasAdditionalDatabases(monitor)
+}
+
+func renderMetricsFile(merged MergedMetrics, withBuiltinRegistry bool) (string, error) {
 	metrics := map[string]any{}
 	var presets map[string]*yamlv3.Node
 
-	// Start from the embedded pgwatch built-in registry when a preset is
-	// requested: its metrics need their definitions.
-	if merged.Preset != "" {
+	// Start from the embedded pgwatch built-in registry when built-in
+	// metrics are asked for: they need their definitions.
+	if withBuiltinRegistry {
 		registry, err := loadBuiltinRegistry()
 		if err != nil {
 			return "", err
