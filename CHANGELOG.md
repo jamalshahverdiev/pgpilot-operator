@@ -49,6 +49,16 @@ Upgrade notes:
   fields; an operator of an earlier release does not know them and collects
   the database of `spec.database` alone.
 
+### Connections
+
+- **New: `spec.connections.maxPerDatabase`.** The most sessions the
+  collector holds in one database at a time, from 2 to 16; pgwatch's own 4
+  where it is not set. It is one number for every database of the monitor.
+  [crd-reference.md](docs/crd-reference.md#specconnections) says how many
+  sessions a collector was counted with, what the ceiling is for a monitor
+  of several databases, during a rolling update and for a role with a
+  `CONNECTION LIMIT`, and why the least is 2.
+
 ### How the collector pod is replaced
 
 - **New: `spec.rollout.strategy`.** `Recreate` stops the collector pod

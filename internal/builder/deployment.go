@@ -256,6 +256,20 @@ func BuildDeployment(
 	return dep
 }
 
+// maxConnectionsPerDatabaseArg is the option of pgwatch that sizes the
+// connection pool of each of its sources. On the command line it wins over
+// the variable of the same meaning in the environment.
+const maxConnectionsPerDatabaseArg = "--max-parallel-connections-per-db"
+
+// MaxConnectionsPerDatabase is the limit the monitor sets on the sessions of
+// its collector in one database, 0 where it sets none.
+func MaxConnectionsPerDatabase(monitor *pgpilotv1.PgpilotMonitor) int32 {
+	if monitor.Spec.Connections == nil || monitor.Spec.Connections.MaxPerDatabase == nil {
+		return 0
+	}
+	return *monitor.Spec.Connections.MaxPerDatabase
+}
+
 func buildArgs(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) []string {
 	args := []string{
 		"--sources", configMountPath + "/" + SourcesKey,
@@ -269,6 +283,12 @@ func buildArgs(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) []string
 
 	if HasAdditionalDatabases(monitor) {
 		args = append(args, instanceLevelCacheOffArg)
+	}
+
+	// Only where the monitor asks for a limit: without the argument the
+	// collector has pgwatch's own, as every collector had.
+	if limit := MaxConnectionsPerDatabase(monitor); limit > 0 {
+		args = append(args, fmt.Sprintf("%s=%d", maxConnectionsPerDatabaseArg, limit))
 	}
 
 	if PrometheusSinkEnabled(monitor) {

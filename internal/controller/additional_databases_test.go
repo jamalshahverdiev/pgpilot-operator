@@ -624,6 +624,59 @@ var _ = Describe("Additional databases in the API", func() {
 	})
 })
 
+// spec.connections.maxPerDatabase: what the API server takes, and that it
+// reaches the collector.
+var _ = Describe("The limit of sessions in a database", func() {
+	var ns string
+
+	BeforeEach(func() {
+		ns = testNamespace("test-connections-")
+		secret := &corev1.Secret{StringData: map[string]string{"username": "pgwatch", "password": "secret"}}
+		secret.Name, secret.Namespace = "pg-creds", ns
+		createForSpec(secret)
+	})
+
+	limited := func(limit any) *unstructured.Unstructured {
+		return withSpec(minimalMonitor(ns, "limited"), map[string]any{"maxPerDatabase": limit}, "connections")
+	}
+
+	It("is a number from 2 to 16, or left out", func() {
+		strict := []client.CreateOption{client.DryRunAll, client.FieldValidation("Strict")}
+		for _, limit := range []int64{2, 4, 16} {
+			Expect(k8sClient.Create(context.TODO(), limited(limit), strict...)).To(Succeed(), "limit %d", limit)
+		}
+		Expect(k8sClient.Create(context.TODO(),
+			withSpec(minimalMonitor(ns, "limited"), map[string]any{}, "connections"), strict...)).To(Succeed())
+		expectInvalid(limited(int64(1)), "spec.connections.maxPerDatabase", "greater than or equal to 2")
+		expectInvalid(limited(int64(0)), "spec.connections.maxPerDatabase")
+		expectInvalid(limited(int64(-1)), "spec.connections.maxPerDatabase")
+		expectInvalid(limited(int64(17)), "spec.connections.maxPerDatabase", "less than or equal to 16")
+		expectInvalid(limited("four"), "spec.connections.maxPerDatabase")
+	})
+
+	It("is an argument of the collector, which is replaced when it changes", func() {
+		monitor := limited(int64(2))
+		createForSpec(monitor)
+		key := client.ObjectKeyFromObject(monitor)
+		arguments := func(g Gomega) []string {
+			var dep appsv1.Deployment
+			g.Expect(k8sClient.Get(context.TODO(),
+				types.NamespacedName{Name: "pgpilot-limited", Namespace: ns}, &dep)).To(Succeed())
+			return dep.Spec.Template.Spec.Containers[0].Args
+		}
+		Eventually(arguments, timeout, interval).Should(ContainElement("--max-parallel-connections-per-db=2"))
+
+		Eventually(func(g Gomega) {
+			stored := &unstructured.Unstructured{}
+			stored.SetGroupVersionKind(pgpilotv1.GroupVersion.WithKind("PgpilotMonitor"))
+			g.Expect(k8sClient.Get(context.TODO(), key, stored)).To(Succeed())
+			unstructured.RemoveNestedField(stored.Object, "spec", "connections")
+			g.Expect(k8sClient.Update(context.TODO(), stored)).To(Succeed())
+		}, timeout, interval).Should(Succeed())
+		Eventually(arguments, timeout, interval).ShouldNot(ContainElement(HavePrefix("--max-parallel-connections-per-db")))
+	})
+})
+
 var _ = Describe("A monitor of several databases", func() {
 	var ns string
 
