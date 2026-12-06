@@ -507,8 +507,9 @@ The first line pgwatch logs for a source tells which case it is:
 
 ## Some metrics are missing, late or arrive in bursts
 
-With pgwatch 6 all metrics of a monitor are fetched by one worker, the ones due
-at the same time in one batch. A metric whose query fails or runs too long is
+With pgwatch 6 all metrics of a database are fetched by one worker, the ones due
+at the same time in one batch (a monitor is one database, and one more for
+each of its `spec.additionalDatabases`). A metric whose query fails or runs too long is
 taken out of the batch and tried on its own. In the pod log:
 
 - `failed to fetch metric` / `degraded metric fetch failed` with the server's
@@ -522,16 +523,18 @@ taken out of the batch and tried on its own. In the pod log:
   the metric is from now on fetched alone.
 - `timeout: context deadline exceeded` - the queries ran longer than pgwatch
   allows. The metrics due at the same moment share one limit: 30 seconds, or
-  the greatest common divisor of the monitor's intervals if that is longer.
+  the greatest common divisor of the intervals of that database if that is
+  longer.
   What has not finished by then is cancelled on the server (`canceling
   statement due to user request` in the PostgreSQL log) and tried again alone,
   this time with the metric's own interval (at least 30 seconds) as limit. A
   query slower than the first limit thus runs twice at every collection; one
   slower than the second never yields data.
 
-While a slow query runs, every other metric of the monitor waits, including
-`pgwatch_instance_up`. A slow custom metric can thus make all series of its
-monitor arrive late. Set `statement_timeout` (and `lock_timeout`) on the
+While a slow query runs, every other metric of the same database waits,
+including `pgwatch_instance_up`. A slow custom metric can thus make all series
+of its database arrive late; the other databases of the monitor are not held
+back. Set `statement_timeout` (and `lock_timeout`) on the
 monitoring role, make the query cheaper, or move it into a PgpilotMonitor of
 its own; see [query time](crd-reference.md#query-time).
 
@@ -540,6 +543,36 @@ skipped and writes no line of its own. With pgwatch 6.2.0 its name can still
 show up in the `metric` field of a `failed to fetch metric` line that reports
 another metric's error; the metric that really failed is the one named in the
 error text (`fetch <metric>: ...`).
+
+## One database of a monitor is missing or stale
+
+A monitor with [additional databases](crd-reference.md#specadditionaldatabases)
+collects each of them over a connection of its own, in a loop of its own.
+What goes wrong with one does not reach the others: they are collected at
+their intervals throughout. The status of the monitor says nothing of a
+single database, because the operator connects to none: `Ready` means that
+the collector pod runs. What a database is doing is in its series, whose
+`dbname` is the name of the monitor for `spec.database` and
+`<monitor>_<name>` for an additional database.
+
+| What the series show | What it is | Where to look |
+|----------------------|------------|---------------|
+| `pgwatch_instance_up{dbname="..."} 0`, with the `dbname` as its only label, and no other series of that `dbname` | The collector cannot connect to that database: the role has no `CONNECT` on it, `pg_hba.conf` has no line for it, the database was dropped or renamed. With every database of the monitor like that, it is the server, the network or the password | The log of the collector names the database and the answer of the server: `kubectl logs deploy/pgpilot-<monitor> \| grep 'source:<dbname>'` |
+| `pgwatch_instance_up` is 1, and a metric of that database has samples with an old time: the value stands still | The statement of that metric fails in that database, where it used to work: a table it reads is gone or may not be read, a division by zero, a timeout. pgwatch serves the last result of a metric for ten minutes, with the time it was taken at, and then the series ends | `failed to fetch metric` in the log, with the name of the source and the error of the server |
+| `pgwatch_instance_up` is 1, and a metric of that database has no series at all | The statement ran and returned no row (a database without tables has no table statistics), or the column is NULL (a table that was never vacuumed has no time since its last vacuum); or pgwatch has no statement of that metric for the PostgreSQL version; or the image has no metric of that name (`metric definition not found` in the log, see `BuiltinMetricsOfTheImage`) | Run the statement in that database as the monitoring role |
+| No series of any database of the monitor | The collector, not a database: `kubectl get pm` | The reasons at the top of this page |
+
+Nothing has to be done to the monitor once the cause is gone. pgwatch looks
+at its databases again every two minutes: a database the role is let into is
+collected within that time, without a new pod.
+
+Before a database is dropped or renamed, take its entry out of the monitor;
+otherwise it stays as a database that cannot be reached. `PW_MIN_DB_SIZE_MB`
+in `spec.env` leaves a database out that is smaller, an additional one
+included, and no series says so.
+
+Alerts for this are in
+[observability.md](observability.md#alerts-for-the-databases-of-a-monitor).
 
 ## Monitor reports InvalidPreset
 

@@ -261,6 +261,41 @@ metric collected every minute, and between 0.7 and 1.0 of the true rate for
 `[15m]` on one collected every five. `irate()` is of no use at all then.
 Metrics collected less often than every ten minutes have gaps either way.
 
+## Alerts for the databases of a monitor
+
+A monitor does not report what a single database does: that is in the series
+(see [troubleshooting](troubleshooting.md#one-database-of-a-monitor-is-missing-or-stale)
+for what each case looks like). Three expressions cover the cases.
+
+A database the collector cannot connect to. The `0` carries the `dbname`
+alone, so do not select by `namespace` or by a tag here:
+
+```promql
+pgwatch_instance_up == 0
+```
+
+A database that no longer says anything, because its collector is gone or
+the entry was taken out of the monitor. An expression can only miss what it
+names, so this is one rule for each database, or for each monitor with a
+regular expression that takes its additional databases along:
+
+```promql
+absent_over_time(pgwatch_instance_up{namespace="team-db", dbname=~"pg1(_.+)?"}[10m])
+```
+
+A metric that is no longer collected from a database that is up. pgwatch
+serves the last result for ten minutes and then nothing, so the series ends;
+take a window of the interval of the metric and those ten minutes:
+
+```promql
+absent_over_time(pgwatch_table_stats_table_size_b{namespace="team-db", dbname="pg1_app-a"}[20m])
+```
+
+`pgwatch_instance_up` is collected from every additional database, every
+minute unless the entry says otherwise. For `spec.database` it is there with
+the presets that hold it; those for managed services do not (see
+[choosing a preset](#choosing-a-preset)).
+
 ## Custom Prometheus port
 
 The default Prometheus port is `9187` (pgwatch default). To change it:
@@ -282,7 +317,12 @@ A starter dashboard is provided at
 [`examples/grafana/pgpilot-overview.json`](../examples/grafana/pgpilot-overview.json).
 It has five row-groups. It selects by `namespace` and `dbname`, the two
 labels every series of a monitor carries, and shows what pgwatch's metrics
-add: `table_name`, `query`, `locktype`:
+add: `table_name`, `query`, `locktype`. The `dbname` variable lists every
+database that reports its size or that it is up: the monitors, and the
+additional databases of a monitor as `<monitor>_<name>`. A panel shows
+something for an additional database where that database collects the metric
+of the panel; one that lists `table_stats` alone fills the tables row and
+leaves the others empty:
 
 - **Overview** — DB size, idle-in-transaction, xmin age, deadlocks
 - **Backends & Locks** — connection state over time, locks by type
@@ -392,9 +432,10 @@ Built-in SQL exists for PostgreSQL 14 and newer; an older server gets
 
 ### How pgwatch 6 collects
 
-One worker per monitor fetches every metric that is due, over a single
+One worker per database fetches every metric that is due, over a single
 connection and in one batch. A monitor therefore normally holds one session in
-the monitored database (pgwatch 5 held up to four), and `pgwatch_backends_*` no
+each database it collects, and only while it collects (pgwatch 5 held up to
+four), and `pgwatch_backends_*` no
 longer counts the collector's own extra sessions. The flip side: a slow or
 lock-blocked metric query holds back every other metric of the same database,
 see [query time](crd-reference.md#query-time).

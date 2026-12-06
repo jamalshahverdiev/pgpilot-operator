@@ -870,7 +870,7 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(pgwatch_db_size_size_b, namespace)",
+        "definition": "label_values({__name__=~\"pgwatch_db_size_size_b|pgwatch_instance_up\"}, namespace)",
         "hide": 0,
         "includeAll": true,
         "label": "Namespace",
@@ -878,7 +878,7 @@
         "name": "namespace",
         "options": [],
         "query": {
-          "query": "label_values(pgwatch_db_size_size_b, namespace)",
+          "query": "label_values({__name__=~\"pgwatch_db_size_size_b|pgwatch_instance_up\"}, namespace)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 2,
@@ -896,15 +896,15 @@
           "type": "prometheus",
           "uid": "${DS_PROMETHEUS}"
         },
-        "definition": "label_values(pgwatch_db_size_size_b{namespace=~\"$namespace\"}, dbname)",
+        "definition": "label_values({__name__=~\"pgwatch_db_size_size_b|pgwatch_instance_up\", namespace=~\"$namespace\"}, dbname)",
         "hide": 0,
         "includeAll": true,
-        "label": "Monitor",
+        "label": "Database",
         "multi": true,
         "name": "dbname",
         "options": [],
         "query": {
-          "query": "label_values(pgwatch_db_size_size_b{namespace=~\"$namespace\"}, dbname)",
+          "query": "label_values({__name__=~\"pgwatch_db_size_size_b|pgwatch_instance_up\", namespace=~\"$namespace\"}, dbname)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
         "refresh": 2,

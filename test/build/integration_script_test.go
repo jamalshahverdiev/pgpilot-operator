@@ -73,7 +73,17 @@ func sampleLine(name, value string) string {
 	return name + `{dbname="orders",env="e2e",namespace="e2e-monitors"} ` + value + " 1796327955879\n"
 }
 
-const healthyMetrics = "# HELP go_goroutines Number of goroutines.\ngo_goroutines 12\n"
+// additionalDatabase is what the collector serves for the additional
+// database of the monitor: that it is up, and its size.
+func additionalDatabase() string {
+	return strings.ReplaceAll(sampleLine("pgwatch_instance_up", "1")+sampleLine("pgwatch_db_size_size_b", "7654321"),
+		`dbname="orders"`, `dbname="orders_maintenance"`)
+}
+
+// healthyMetrics is in every scrape: something of the collector's own, and
+// the series of the additional database, which the cases about the series
+// of the monitor leave as they are.
+var healthyMetrics = "# HELP go_goroutines Number of goroutines.\ngo_goroutines 12\n" + additionalDatabase()
 
 type scriptRun struct {
 	out   string
@@ -141,8 +151,8 @@ func TestIntegrationScript_PassesAgainstAHealthyOperator(t *testing.T) {
 	if run.err != nil {
 		t.Fatalf("the script failed: %v\n%s", run.err, run.out)
 	}
-	if !strings.Contains(run.out, "Passed: 8, failed: 0") {
-		t.Errorf("the script did not pass its eight checks:\n%s", run.out)
+	if !strings.Contains(run.out, "Passed: 9, failed: 0") {
+		t.Errorf("the script did not pass its nine checks:\n%s", run.out)
 	}
 	// Every manifest of the e2e suite is applied, by kubectl.
 	for _, manifest := range []string{"database.yaml", "library.yaml", "monitor.yaml", "library-with-users.yaml"} {
@@ -276,6 +286,15 @@ func TestIntegrationScript_ReadsTheValueOfASample(t *testing.T) {
 		"two collectors answer": {
 			allSeries() + sampleLine("pgwatch_instance_up", "1"),
 			[]string{"no pgwatch_instance_up of 1"},
+		},
+		"the additional database of the monitor is not collected": {
+			strings.ReplaceAll(allSeries(), additionalDatabase(), ""),
+			[]string{"no series for dbname=orders_maintenance"},
+		},
+		"the additional database cannot be reached": {
+			strings.ReplaceAll(allSeries(), additionalDatabase(),
+				"pgwatch_instance_up{dbname=\"orders_maintenance\"} 0 1796327955879\n"),
+			[]string{"no series for dbname=orders_maintenance"},
 		},
 		"values in scientific notation": {
 			healthyMetrics + sampleLine("pgwatch_instance_up", "1") +

@@ -87,6 +87,7 @@ Depending on what changed:
 ```bash
 make helm-validate        # the chart rendered with its toggles, validated against the API schemas
 make test-collector       # needs docker: real pgwatch and PostgreSQL, COLLECTOR_TEST_POSTGRES=postgres:18
+                          # COLLECTOR_TEST_LONG=1 also waits the ten minutes pgwatch keeps a stale value
 make test-e2e             # needs docker, kind and helm: creates a Kind cluster of its own and deletes it
 ```
 

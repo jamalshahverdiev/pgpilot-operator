@@ -28,6 +28,14 @@ spec:
     preset: basic
     fromLibraries:
       - name: shop
+  # Another database of the same server, read by the same collector.
+  additionalDatabases:
+    - name: maintenance
+      database: postgres
+      metrics:
+        builtin:
+          - name: db_size
+            interval: 30s
   sinks:
     prometheus:
       enabled: true
