@@ -3,7 +3,10 @@ package builder
 import (
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -524,6 +527,45 @@ func TestBuiltinFromAnotherRelease(t *testing.T) {
 		}
 		if got := BuiltinFromAnotherRelease(monitor, c.merged); got != c.want {
 			t.Errorf("%s: BuiltinFromAnotherRelease = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// The guide names the metrics an additional database usually lists, with the
+// interval the presets collect them at. Each is a metric of the registry
+// that answers for the database it is asked in, and the interval is that of
+// the preset exhaustive, or the row is of a release that is gone.
+func TestDocs_TheMetricsTheGuideListsForAnAdditionalDatabase(t *testing.T) {
+	guide, err := os.ReadFile(filepath.Join("..", "..", "docs", "several-databases.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := loadBuiltinRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inSeconds := map[string]int{"1m": 60, "2m": 120, "3m": 180, "5m": 300, "10m": 600, "15m": 900, "1h": 3600}
+	rows := regexp.MustCompile("(?m)^\\| `([a-z_]+)` \\| [^|]+ \\| ([0-9a-z]*) ?\\|$").FindAllStringSubmatch(string(guide), -1)
+	if len(rows) < 8 {
+		t.Fatalf("docs/several-databases.md lists %d metrics in its table, want the table that was there", len(rows))
+	}
+	for _, row := range rows {
+		name, interval := row[1], row[2]
+		if _, known := registry.metrics[name]; !known {
+			t.Errorf("the guide lists %s, which is no metric of pgwatch %s", name, PgwatchVersion)
+			continue
+		}
+		if registry.instanceLevel[name] || registry.otherSourceKind(name) != "" {
+			t.Errorf("the guide lists %s for an additional database, and it is a metric of the whole server or of a pooler", name)
+		}
+		seconds, written := inSeconds[interval]
+		if !written {
+			t.Errorf("the guide gives %s the interval %q, which this test cannot read", name, interval)
+			continue
+		}
+		if registry.presets["exhaustive"].Metrics[name] != seconds {
+			t.Errorf("the guide says the presets collect %s every %s; exhaustive collects it every %d seconds",
+				name, interval, registry.presets["exhaustive"].Metrics[name])
 		}
 	}
 }

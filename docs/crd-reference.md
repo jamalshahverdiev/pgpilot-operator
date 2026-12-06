@@ -113,6 +113,8 @@ At least one of `preset`, `fromLibraries` or `custom` must be set.
 
 More databases of the server of `spec.database`, read by the same collector
 pod: one monitor, one Deployment, one ConfigMap, several databases. At most 8.
+[several-databases.md](several-databases.md) is the guide: when it fits, what
+to collect where, and how to move from a monitor for each database.
 
 ```yaml
 spec:
