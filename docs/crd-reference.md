@@ -213,14 +213,13 @@ for the database of the monitor: see
 [observability.md](observability.md#prometheus-annotation-based-discovery).
 
 **Connections.** Every database is a connection pool of its own in the
-collector, of at most as many sessions as pgwatch opens for one database at a
-time: 4 unless `PW_MAX_PARALLEL_CONNECTIONS_PER_DB` in `spec.env` says
-otherwise (that number holds for every database of the collector; pgwatch has
-no limit for one of them). Usually a database has one session while it is
-collected and none in between, because pgwatch closes a session that is idle.
-A monitor with two additional databases can therefore hold up to 12 sessions
-of its role, and 24 while its pod is being replaced, unless
-[`spec.rollout.strategy`](#specrollout) is `Recreate`.
+collector, of at most as many sessions as
+[`spec.connections.maxPerDatabase`](#specconnections) says, 4 where it says
+nothing. A monitor with two additional databases can therefore hold up to 12
+sessions of its role, and 24 while its pod is being replaced, unless
+[`spec.rollout.strategy`](#specrollout) is `Recreate`. What a collector
+really holds, and what a role with a `CONNECTION LIMIT` means for it, is
+under [spec.connections](#specconnections).
 
 **Time limits.** Each database is collected in a loop of its own, with the
 [time limit](#query-time) of its own intervals. The `instance_up` the
@@ -435,6 +434,58 @@ spec:
     - name: PGOPTIONS
       value: "-c statement_timeout=30s"
 ```
+
+### spec.connections
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `maxPerDatabase` | int32 | no | | The most sessions the collector holds in one database at a time, 2 to 16. Not set: pgwatch's own 4. One number for every database of the monitor |
+
+pgwatch gives each database of a monitor a connection pool of its own, and
+this is the size of each. It has no limit for a single database, and none for
+the collector as a whole. The operator passes the number on the command line,
+where it wins over `PW_MAX_PARALLEL_CONNECTIONS_PER_DB` in `spec.env`.
+Changing it replaces the collector pod.
+
+**How many sessions a collector holds.** Counted in `pg_stat_activity` with
+pgwatch 6.2.0:
+
+- A database holds one session while it is collected. pgwatch closes a
+  session that was idle for 15 seconds, so a database whose metrics all have
+  intervals of a minute or more has no session in between, and one that
+  collects something every few seconds keeps its one.
+- The database of `spec.database` with the preset `exhaustive_no_python` held
+  two for most of the time, and never more, with the limit at 4 as with 2.
+
+The number to plan with is the ceiling: it is what pgwatch may open, and a
+`CONNECTION LIMIT` counts what is open at the worst moment.
+
+| | at most |
+|---|---|
+| one collector | databases × `maxPerDatabase` |
+| while its pod is replaced by a rolling update | twice that |
+| on the server | the sum over all monitors that read it |
+
+A monitor of three databases: 12 sessions, 24 during a rolling update; with
+`maxPerDatabase: 2`, 6 and 12; with `spec.rollout.strategy: Recreate` there
+is no second collector to count.
+
+**A role with a `CONNECTION LIMIT`.** The server refuses the session that
+would exceed it; it does not make one collector wait for the other. Seen with
+a limit that one collector fits into and two do not: the new pod of a rolling
+update is refused (`too many connections for role` in its log) and reports
+each of its databases as `pgwatch_instance_up 0`, while the old pod goes on
+collecting. The new pod counts as available all the same, because it stays
+up, so the old one is removed, and the new one collects when pgwatch next
+looks at its databases: two minutes later in the test. Give the role room for
+two collectors, or use `Recreate`, where the gap is the start of one pod.
+
+**Why not 1.** With one session, pgwatch has none left to look whether a
+database is there while a statement runs in it. It waits ten seconds for one,
+gives up, and reports the database as down: with a statement of 50 seconds
+every minute, more than half of the scrapes showed a database that was only
+busy as `pgwatch_instance_up 0`. With two this did not happen once. The
+variable in `spec.env` still takes a 1.
 
 ### spec.rollout
 

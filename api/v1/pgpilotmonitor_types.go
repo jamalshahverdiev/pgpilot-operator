@@ -626,6 +626,31 @@ type BuiltinMetric struct {
 	Interval metav1.Duration `json:"interval"`
 }
 
+// ConnectionsSpec bounds the sessions of a collector.
+type ConnectionsSpec struct {
+	// maxPerDatabase is the most sessions the collector holds in one
+	// database at a time: 4 where it is not set, which is pgwatch's own
+	// number. It is one number for every database of the monitor: pgwatch
+	// has no limit for one of them.
+	//
+	// A collector of N databases can hold up to N times this many sessions
+	// of its role on the server, and two collectors exist while the pod is
+	// being replaced unless spec.rollout.strategy is Recreate. Usually a
+	// database has one session while it is collected and none in between.
+	//
+	// The least is 2. With one session pgwatch cannot look whether a
+	// database is there while a statement runs in it, and reports a
+	// database as down that is only busy.
+	//
+	// It is passed to pgwatch on the command line, where it wins over
+	// PW_MAX_PARALLEL_CONNECTIONS_PER_DB in spec.env. Changing it replaces
+	// the collector pod.
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=16
+	// +optional
+	MaxPerDatabase *int32 `json:"maxPerDatabase,omitempty"`
+}
+
 // PgpilotMonitorSpec defines the desired state of a PgpilotMonitor.
 // One PgpilotMonitor produces exactly one pgwatch Deployment (1 replica)
 // plus its ConfigMap and Service.
@@ -731,6 +756,10 @@ type PgpilotMonitorSpec struct {
 	// metric library it lists or a Secret it reads changes.
 	// +optional
 	Rollout *RolloutSpec `json:"rollout,omitempty"`
+
+	// connections bounds the sessions the collector opens.
+	// +optional
+	Connections *ConnectionsSpec `json:"connections,omitempty"`
 }
 
 // RolloutStrategy names a way to replace the collector pod.

@@ -241,6 +241,33 @@ spec:
                 x-kubernetes-validations:
                 - message: a database can be listed only once
                   rule: self.all(a, self.exists_one(b, b.database == a.database))
+              connections:
+                description: connections bounds the sessions the collector opens.
+                properties:
+                  maxPerDatabase:
+                    description: |-
+                      maxPerDatabase is the most sessions the collector holds in one
+                      database at a time: 4 where it is not set, which is pgwatch's own
+                      number. It is one number for every database of the monitor: pgwatch
+                      has no limit for one of them.
+
+                      A collector of N databases can hold up to N times this many sessions
+                      of its role on the server, and two collectors exist while the pod is
+                      being replaced unless spec.rollout.strategy is Recreate. Usually a
+                      database has one session while it is collected and none in between.
+
+                      The least is 2. With one session pgwatch cannot look whether a
+                      database is there while a statement runs in it, and reports a
+                      database as down that is only busy.
+
+                      It is passed to pgwatch on the command line, where it wins over
+                      PW_MAX_PARALLEL_CONNECTIONS_PER_DB in spec.env. Changing it replaces
+                      the collector pod.
+                    format: int32
+                    maximum: 16
+                    minimum: 2
+                    type: integer
+                type: object
               database:
                 description: database is the PostgreSQL target pgwatch will monitor.
                 properties:
