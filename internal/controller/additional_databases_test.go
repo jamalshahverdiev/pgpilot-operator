@@ -174,7 +174,7 @@ func TestReconcile_WhatIsSaidAboutAdditionalDatabases(t *testing.T) {
 		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
 			unitDatabase("app", "application", "table_stats", "wal", "datfrozenxid", "bgwriter"),
 		}
-		h := newReconcileHarness(t, monitor, unitSecret())
+		h := newReconcileHarness(t, monitor, unitSecret(), runningPod("pgpilot-db-abc"))
 		if _, err := h.reconcile(); err != nil {
 			t.Fatal(err)
 		}
@@ -185,12 +185,38 @@ func TestReconcile_WhatIsSaidAboutAdditionalDatabases(t *testing.T) {
 		if len(events) != 1 || !strings.Contains(events[0], "whole server: bgwriter (app), wal (app). They are") {
 			t.Errorf("events %q", events)
 		}
-		// Once for a configuration, not at every look.
+		// Once for a configuration, not at every look: not when the status
+		// is written again for another reason, here the collector that
+		// became ready. Events are only recorded with a write of the status.
+		h.deploymentStatus = rolledOut
+		writes := h.statusWrites
 		if _, err := h.reconcile(); err != nil {
 			t.Fatal(err)
 		}
+		if h.statusWrites == writes {
+			t.Fatal("the status was not written the second time: the test would show nothing")
+		}
 		if again := eventsOf(h, "ServerLevelMetric"); len(again) != 0 {
-			t.Errorf("said again: %q", again)
+			t.Errorf("said again when the collector became ready: %q", again)
+		}
+	})
+
+	// Eight are named, and where there are no more than eight nothing is
+	// said of more.
+	t.Run("exactly as many as are named", func(t *testing.T) {
+		monitor := unitMonitor()
+		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+			unitDatabase("a", "one", "archiver", "bgwriter", "recovery", "replication"),
+			unitDatabase("b", "two", "archiver", "bgwriter", "recovery", "replication"),
+		}
+		h := newReconcileHarness(t, monitor, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		events := eventsOf(h, "ServerLevelMetric")
+		if len(events) != 1 || !strings.Contains(events[0], "recovery (b), replication (b). They are") ||
+			strings.Contains(events[0], " more. They are") {
+			t.Errorf("events %q", events)
 		}
 	})
 
@@ -209,7 +235,9 @@ func TestReconcile_WhatIsSaidAboutAdditionalDatabases(t *testing.T) {
 			t.Errorf("events %q", events)
 		}
 	})
+}
 
+func TestReconcile_ANamespaceAnAdditionalDatabaseClaims(t *testing.T) {
 	t.Run("a namespace tag of its own", func(t *testing.T) {
 		monitor := unitMonitor()
 		monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
@@ -226,6 +254,61 @@ func TestReconcile_WhatIsSaidAboutAdditionalDatabases(t *testing.T) {
 			!strings.Contains(events[0], `customTags.namespace of the additional database "mine" is "billing"`) ||
 			!strings.Contains(events[0], `the namespace of the monitor, "team"`) {
 			t.Errorf("events %q", events)
+		}
+
+		// A tag that is replaced leaves the configuration as it was: the
+		// change of the monitor is what it is said for. Each database that
+		// claims a namespace is named.
+		stored := h.monitor()
+		stored.Spec.AdditionalDatabases[1].CustomTags = map[string]string{"namespace": "payments", "app": "b"}
+		stored.Generation++
+		if err := h.client.Update(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+		hash := h.monitor().Status.ConfigHash
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if h.monitor().Status.ConfigHash != hash {
+			t.Fatal("a namespace tag that is not used changed the configuration")
+		}
+		events = eventsOf(h, "NamespaceTagReplaced")
+		if len(events) != 2 || !strings.Contains(events[0]+events[1], `"mine" is "billing"`) ||
+			!strings.Contains(events[0]+events[1], `"fine" is "payments"`) {
+			t.Errorf("events after the second database claimed a namespace: %q", events)
+		}
+	})
+}
+
+func TestReconcile_WhatIsSaidAboutTheBuiltinMetricsOfAdditionalDatabases(t *testing.T) {
+	t.Run("built-in metrics that pgwatch stores under one name", func(t *testing.T) {
+		databases := []pgpilotv1.AdditionalDatabase{
+			unitDatabase("app", "application", "table_stats", "table_stats_approx", "index_stats"),
+		}
+		monitor := unitMonitor()
+		monitor.Spec.AdditionalDatabases = databases
+		h := newReconcileHarness(t, monitor, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		// Collected all the same: a gRPC receiver gets both.
+		h.expectCondition("ConfigGenerated", metav1.ConditionTrue, "ConfigMapUpdated", "")
+		events := eventsOf(h, "SharedStorageName")
+		if len(events) != 1 || !strings.Contains(events[0],
+			`The additional database "app" lists table_stats, table_stats_approx, which pgwatch stores under `+
+				`the one name "table_stats"`) {
+			t.Errorf("events %q", events)
+		}
+
+		toReceiver := unitMonitor()
+		toReceiver.Spec.AdditionalDatabases = databases
+		toReceiver.Spec.Sinks = pgpilotv1.SinksSpec{GRPC: &pgpilotv1.GRPCSink{Enabled: true, Endpoint: "receiver:9000"}}
+		h = newReconcileHarness(t, toReceiver, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if events := eventsOf(h, "SharedStorageName"); len(events) != 0 {
+			t.Errorf("said for a monitor without a Prometheus sink, where nothing is lost: %q", events)
 		}
 	})
 
@@ -258,6 +341,36 @@ func TestReconcile_WhatIsSaidAboutAdditionalDatabases(t *testing.T) {
 		oneDatabase.Spec.Image.Tag = "5.1.0"
 		if events := said(oneDatabase); len(events) != 0 {
 			t.Errorf("said for a monitor of one database: %q", events)
+		}
+
+		// The image is no part of the configuration: a tag that is set on a
+		// monitor that had its databases already changes no hash.
+		later := unitMonitor()
+		later.Spec.AdditionalDatabases = pinned.Spec.AdditionalDatabases
+		h := newReconcileHarness(t, later, unitSecret())
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if events := eventsOf(h, "BuiltinMetricsOfTheImage"); len(events) != 0 {
+			t.Fatalf("said for the image of the operator: %q", events)
+		}
+		stored := h.monitor()
+		stored.Spec.Image.Tag = "5.1.0"
+		stored.Generation++
+		if err := h.client.Update(context.Background(), stored); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if events := eventsOf(h, "BuiltinMetricsOfTheImage"); len(events) != 1 {
+			t.Errorf("events after the tag was set on a monitor with additional databases: %q", events)
+		}
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if events := eventsOf(h, "BuiltinMetricsOfTheImage"); len(events) != 0 {
+			t.Errorf("said again at the next look: %q", events)
 		}
 	})
 }
@@ -302,7 +415,7 @@ var _ = Describe("Additional databases in the API", func() {
 		databases := make([]any, 0, 8)
 		for i := range 8 {
 			entry := database(fmt.Sprintf("d%d%s", i, strings.Repeat("a", 61)),
-				fmt.Sprintf("%d%s", i, strings.Repeat("ö", 31)), metrics...)
+				fmt.Sprintf("%d%s", i, strings.Repeat("d", 62)), metrics...)
 			entry["customTags"] = tags
 			entry["metrics"].(map[string]any)["fromLibraries"] = libraries
 			databases = append(databases, entry)
@@ -345,7 +458,10 @@ var _ = Describe("Additional databases in the API", func() {
 		Entry("a space", "app a"),
 		Entry("a dot", "app.a"),
 		Entry("a leading underscore", "_app"),
+		Entry("a trailing underscore", "app_"),
+		Entry("a leading dash", "-app"),
 		Entry("a trailing dash", "app-"),
+		Entry("a line break at its end", "app\n"),
 		Entry("64 characters", strings.Repeat("a", 64)),
 	)
 
@@ -364,6 +480,14 @@ var _ = Describe("Additional databases in the API", func() {
 			"spec.additionalDatabases[0].database", "Required value")
 		expectInvalid(monitorWith(database("app", "")), "spec.additionalDatabases[0].database")
 		expectInvalid(monitorWith(database("app", strings.Repeat("d", 64))), "spec.additionalDatabases[0].database")
+	})
+
+	// PostgreSQL counts the bytes of a name, the API server the characters.
+	It("holds the name of a database to 63 bytes", func() {
+		accepted(monitorWith(database("app", "d"+strings.Repeat("ö", 31))))
+		expectInvalid(monitorWith(database("app", "dd"+strings.Repeat("ö", 31))),
+			"database must be at most 63 bytes, the longest name PostgreSQL has")
+		expectInvalid(monitorWith(database("app", strings.Repeat("ö", 63))), "database must be at most 63 bytes")
 	})
 
 	It("refuses a database that collects nothing", func() {
@@ -428,8 +552,11 @@ var _ = Describe("Additional databases in the API", func() {
 			"interval must be a duration of at least 1s")
 		expectInvalid(monitorWith(database("app", "one", metric("table_stats", "soon"))),
 			"spec.additionalDatabases[0].metrics.builtin[0].interval")
-		expectInvalid(monitorWith(database("app", "one", metric("Table-Stats", "5m"))),
-			"spec.additionalDatabases[0].metrics.builtin[0].name")
+		for _, name := range []string{"Table-Stats", "Table_stats", "table-stats", "1table", "table stats", "table_stats\n", ""} {
+			expectInvalid(monitorWith(database("app", "one", metric(name, "5m"))),
+				"spec.additionalDatabases[0].metrics.builtin[0].name")
+		}
+		accepted(monitorWith(database("app", "one", metric("_t1", "5m"), metric(strings.Repeat("m", 63), "5m"))))
 		expectInvalid(monitorWith(database("app", "one", metric(strings.Repeat("m", 64), "5m"))),
 			"spec.additionalDatabases[0].metrics.builtin[0].name")
 		metrics := make([]any, 0, 65)
@@ -442,9 +569,13 @@ var _ = Describe("Additional databases in the API", func() {
 	It("holds the tags of a database to the keys of spec.database.customTags", func() {
 		for _, key := range []string{"", "__name__", "dbname"} {
 			entry := database("app", "one")
-			entry["customTags"] = map[string]any{key: "x"}
+			// Next to keys that are fine: one bad key is enough.
+			entry["customTags"] = map[string]any{"app": "a", key: "x", "_tier": "gold", "db_name": "y"}
 			expectInvalid(monitorWith(entry), "customTags keys must not be empty, must not start with __ and must not be dbname")
 		}
+		fine := database("app", "one")
+		fine["customTags"] = map[string]any{"app": "a", "_tier": "gold", "db_name": "y", "namespace": "claimed"}
+		accepted(monitorWith(fine))
 		tags := map[string]any{}
 		for i := range 33 {
 			tags[fmt.Sprintf("tag_%d", i)] = "x"

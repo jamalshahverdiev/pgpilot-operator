@@ -25,7 +25,9 @@
   as `InvalidMetric`, and so is a name that would mean one statement for one
   database of the monitor and another for the next: the collector has one
   definition for a name. A metric of the whole server listed for an
-  additional database is collected and said in a `ServerLevelMetric` event.
+  additional database is collected and said in a `ServerLevelMetric` event,
+  and so are, in a `SharedStorageName` event, two built-in metrics that
+  pgwatch stores under one name, of which the Prometheus sink exports one.
 - A monitor without additional databases is rendered as before.
 
 ### How the collector pod is replaced

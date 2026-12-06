@@ -48,9 +48,13 @@ const (
 )
 
 // perDatabaseInstanceLevel are metrics the registry marks as instance-level
-// that nevertheless answer for the database they are asked in.
-var perDatabaseInstanceLevel = map[string]bool{
-	"datfrozenxid": true,
+// that nevertheless answer for the database they are asked in, with what in
+// their statement shows it: datfrozenxid reads the row of the current
+// database, and buffercache_by_type tells the buffers apart by a catalog
+// that holds the relations of the current database alone.
+var perDatabaseInstanceLevel = map[string]string{
+	"datfrozenxid":        "current_database()",
+	"buffercache_by_type": "pg_class",
 }
 
 // HasAdditionalDatabases reports whether the collector of the monitor reads
@@ -141,8 +145,8 @@ func additionalTags(monitor *pgpilotv1.PgpilotMonitor, entry *pgpilotv1.Addition
 //
 // The names an entry lists as built-in are looked up in the registry of the
 // pgwatch release the operator is built for: pgwatch skips a name it has no
-// definition for without a word, and the collector would run, look healthy
-// and collect nothing for it.
+// definition for, with a warning in its own log and nowhere else, and the
+// collector would run, look healthy and collect nothing for it.
 //
 // And a collector has one definition for a name, for all its databases. A
 // name that one database defines for itself, through spec.metrics or a
@@ -321,8 +325,53 @@ func ServerLevelMetrics(monitor *pgpilotv1.PgpilotMonitor) []ServerLevelMetric {
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			if registry.instanceLevel[name] && !perDatabaseInstanceLevel[name] {
+			if _, perDatabase := perDatabaseInstanceLevel[name]; registry.instanceLevel[name] && !perDatabase {
 				found = append(found, ServerLevelMetric{Database: entry.Name, Metric: name})
+			}
+		}
+	}
+	return found
+}
+
+// SharedStorageName names built-in metrics of one additional database that
+// pgwatch hands on under one name.
+type SharedStorageName struct {
+	Database, StorageName string
+	Metrics               []string
+}
+
+// SharedStorageNames returns, for each additional database, the built-in
+// metrics it lists that pgwatch stores under one name: the reco_* metrics
+// as "recommendations", table_stats and table_stats_approx as "table_stats".
+// They are told apart by a label, or stand in for each other.
+//
+// The Prometheus sink keeps the last measurements of a database under that
+// name, so of two such metrics each collection of one takes the place of the
+// other, and only one is exported. A gRPC receiver gets them all. A metric
+// the database defines through a library is stored under its own name.
+func SharedStorageNames(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) []SharedStorageName {
+	if !HasAdditionalDatabases(monitor) {
+		return nil
+	}
+	registry, err := loadBuiltinRegistry()
+	if err != nil {
+		return nil
+	}
+	var found []SharedStorageName
+	for _, entry := range additionalDatabases(monitor) {
+		own := merged.Additional[entry.Name].Definitions
+		stored := map[string][]string{}
+		for name := range additionalIntervals(&entry, merged.Additional[entry.Name]) {
+			as := name
+			if _, defined := own[name]; !defined && registry.storageName[name] != "" {
+				as = registry.storageName[name]
+			}
+			stored[as] = append(stored[as], name)
+		}
+		for _, as := range slices.Sorted(maps.Keys(stored)) {
+			if len(stored[as]) > 1 {
+				slices.Sort(stored[as])
+				found = append(found, SharedStorageName{Database: entry.Name, StorageName: as, Metrics: stored[as]})
 			}
 		}
 	}

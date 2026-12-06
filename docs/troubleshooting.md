@@ -226,11 +226,13 @@ first, and names the database and the metric. Either a name under
 `spec.additionalDatabases[].metrics.builtin` is
 
 - not a metric of the pgwatch release the operator is built for (a typo, or a
-  metric of another release): pgwatch would skip it without a word,
+  metric of another release): pgwatch would collect nothing for it and say so
+  only in the log of the collector ("metric definition not found"),
 - a metric for a connection pooler (`pgbouncer_stats`, `pgpool_stats`, ...).
 
-Fix: correct the name. The names are those under `metrics:` in pgwatch's
-[metric registry](https://github.com/cybertec-postgresql/pgwatch/blob/master/internal/metrics/metrics.yaml).
+Fix: correct the name. The names are those under `metrics:` in the
+[metric registry](../internal/builder/pgwatchdata/metrics.yaml) of the
+pgwatch release the operator is built for.
 
 Or a metric name would mean two things in the one collector, which has one
 definition for a name, for all its databases:
@@ -843,12 +845,17 @@ missing).
   `replication`, ...). It is collected, and the same numbers are exported
   once more under the `dbname` of that database. Collect it for
   `spec.database` alone
+- `Warning/SharedStorageName` — an additional database of a monitor with a
+  Prometheus sink lists built-in metrics that pgwatch stores under one name
+  (two of the `reco_*` metrics, `table_stats` with `table_stats_approx`,
+  ...). Each collection of one takes the place of the others there, and only
+  one of them is exported. List one
 - `Warning/BuiltinMetricsOfTheImage` — a monitor with additional databases
   and no metric definitions of its own names an image tag of its own in
   `spec.image.tag`. The collector takes the built-in metrics from the
   registry inside that image, and the operator checked their names against
-  the release it is built for: a name the image does not have is skipped by
-  pgwatch without a word
+  the release it is built for: for a name the image does not have pgwatch
+  collects nothing, and says so only in the log of the collector
 - `Normal/CollectorRemoved` — the Deployment of a monitor that is not
   reconciled to the end was deleted because it names an image that is not of
   a repository the operator is allowed to run

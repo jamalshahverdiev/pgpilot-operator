@@ -34,8 +34,9 @@ pgwatch sets both, so they are there however the pod is scraped. (Its own
 
 One series is an exception. Whenever pgwatch's check of the database fails
 (it checks every two minutes), it writes
-`pgwatch_instance_up{dbname="<monitor>"} 0` with the name of the monitor
-alone, without the namespace and without the monitor's `customTags`. Before
+`pgwatch_instance_up{dbname="<monitor>"} 0` with the `dbname` alone, without
+the namespace and without the monitor's `customTags` (for an additional
+database the `dbname` is `<monitor>_<name>`, and the same holds). Before
 the first connection that is the only series of the database. After a
 connection is lost it alternates with the fully labelled `0` that the
 `instance_up` metric of the preset writes, so one outage can show as two
@@ -395,5 +396,5 @@ One worker per monitor fetches every metric that is due, over a single
 connection and in one batch. A monitor therefore normally holds one session in
 the monitored database (pgwatch 5 held up to four), and `pgwatch_backends_*` no
 longer counts the collector's own extra sessions. The flip side: a slow or
-lock-blocked metric query holds back every other metric of the same monitor,
+lock-blocked metric query holds back every other metric of the same database,
 see [query time](crd-reference.md#query-time).

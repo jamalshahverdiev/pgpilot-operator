@@ -80,6 +80,10 @@ const (
 	// additional databases take their built-in metrics from the registry of
 	// an image the monitor names itself.
 	eventBuiltinMetricsOfTheImage = "BuiltinMetricsOfTheImage"
+	// eventSharedStorageName is recorded for a monitor with a Prometheus
+	// sink and an additional database that lists built-in metrics pgwatch
+	// stores under one name.
+	eventSharedStorageName = "SharedStorageName"
 	// eventScrapeTargetRemoved is recorded when the Service or the
 	// ServiceMonitor of a monitor is deleted because its Prometheus sink was
 	// turned off.
@@ -366,6 +370,11 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 
 	status.set(conditionConfigGenerated, metav1.ConditionTrue, "ConfigMapUpdated",
 		fmt.Sprintf("ConfigMap %s up to date (hash=%s)%s", desiredCM.Name, configHash[:12], databasesOf(monitor)))
+	// What is said about the additional databases depends on more than the
+	// configuration: on the image the monitor names, on a tag that is
+	// replaced. It is said again when the monitor was changed, too.
+	announceDatabases := monitor.Status.ConfigHash != configHash ||
+		monitor.Status.ObservedGeneration != monitor.Generation
 	if monitor.Status.ConfigHash != configHash {
 		status.event(corev1.EventTypeNormal, "ConfigMapUpdated",
 			"ConfigMap %s reconciled (hash=%s)", desiredCM.Name, configHash[:12])
@@ -379,6 +388,8 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 					"namespace of the monitor, %q. Use another key for a value of your own",
 				builder.NamespaceTag, claimed, monitor.Namespace)
 		}
+	}
+	if announceDatabases {
 		announceAdditionalDatabases(status, merged)
 	}
 
@@ -1213,8 +1224,8 @@ func databasesOf(monitor *pgpilotv1.PgpilotMonitor) string {
 
 // announceAdditionalDatabases records what the author of a monitor with
 // additional databases should know and the API server could not say: none of
-// it stops the collector. Like the configuration itself, it is said once for
-// each change of it.
+// it stops the collector. It is said once for each change of the monitor or
+// of its configuration, not at every look.
 func announceAdditionalDatabases(status *monitorStatus, merged builder.MergedMetrics) {
 	monitor := status.monitor
 	for i := range monitor.Spec.AdditionalDatabases {
@@ -1243,11 +1254,21 @@ func announceAdditionalDatabases(status *monitorStatus, merged builder.MergedMet
 				"dbname of each database that lists them. Collect them for spec.database alone",
 			strings.Join(listed, ", "), more)
 	}
+	if builder.PrometheusSinkEnabled(monitor) {
+		for _, shared := range builder.SharedStorageNames(monitor, merged) {
+			status.event(corev1.EventTypeWarning, eventSharedStorageName,
+				"The additional database %q lists %s, which pgwatch stores under the one name %q: on the "+
+					"Prometheus sink each collection of one takes the place of the others, and only one of them "+
+					"is exported. List one of them",
+				shared.Database, strings.Join(shared.Metrics, ", "), shared.StorageName)
+		}
+	}
 	if builder.BuiltinFromAnotherRelease(monitor, merged) {
 		status.event(corev1.EventTypeWarning, eventBuiltinMetricsOfTheImage,
 			"spec.image.tag is %q: the collector takes the built-in metrics of the additional databases from the "+
 				"registry inside that image, and the operator checked their names against pgwatch %s. pgwatch "+
-				"skips a name its registry does not have without saying so",
+				"collects nothing for a name its registry does not have, and says so only in the log of the "+
+				"collector (\"metric definition not found\")",
 			monitor.Spec.Image.Tag, builder.PgwatchVersion)
 	}
 }

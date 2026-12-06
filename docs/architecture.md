@@ -6,7 +6,7 @@ pgpilot-operator is a Kubernetes operator that manages [pgwatch v6](https://gith
 
 ## Core design decisions
 
-1. **One PgpilotMonitor = one pgwatch pod.** Even though pgwatch can monitor many databases from a single process, we use one pod per database for namespace isolation, small blast radius, and a simple mental model.
+1. **One PgpilotMonitor = one pgwatch pod.** Even though pgwatch can monitor many databases from a single process, a monitor is one pod for one database, for namespace isolation, small blast radius, and a simple mental model. The databases of one server are the exception a monitor can ask for: `spec.additionalDatabases` adds them to its pod, see "Several databases" below.
 
 2. **pgwatch runs in file-based (read-only) mode.** The operator generates `sources.yaml` and, for a monitor with metric definitions of its own, `metrics.yaml`, mounts them via a ConfigMap, and passes `--sources` (and then `--metrics`). pgwatch cannot mutate its own configuration.
 
@@ -51,7 +51,7 @@ All child resources have `OwnerReferences` pointing to the `PgpilotMonitor`, so 
 
 ### sources.yaml
 
-A single-element list in pgwatch format. The `conn_str` never contains
+A list in pgwatch format, of one element for a monitor without `spec.additionalDatabases`. The `conn_str` never contains
 credentials — pgwatch's pgx driver picks up `PGUSER` / `PGPASSWORD`
 from the environment:
 
@@ -71,8 +71,8 @@ from the environment:
     namespace: <monitor-namespace>  # always, set by the operator
 ```
 
-The name of the source is the monitor's name; pgwatch exports it as the
-`dbname` label. The `namespace` tag tells two monitors of one name in two
+The name of the source is the monitor's name (`<monitor>_<name>` for an
+additional database); pgwatch exports it as the `dbname` label. The `namespace` tag tells two monitors of one name in two
 namespaces apart, and is the operator's: a `namespace` key in
 `spec.database.customTags` does not replace it.
 

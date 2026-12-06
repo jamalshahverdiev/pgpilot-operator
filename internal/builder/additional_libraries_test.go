@@ -264,6 +264,14 @@ func TestValidateAdditionalDatabases_OneDefinitionForAName(t *testing.T) {
 			want: []string{`metric "table_stats" is defined for additional database "a" and is asked for as the ` +
 				`built-in metric by spec.database` + oneDefinition},
 		},
+		// Also where no entry lists the name: the operator has it collected
+		// from every additional database.
+		"instance_up of spec.metrics' own": {
+			metrics:   pgpilotv1.MetricsSpec{Custom: []pgpilotv1.MetricDefinition{definition(InstanceUpMetric, "select 5", 0)}},
+			databases: []pgpilotv1.AdditionalDatabase{additional("a", "one", builtin("table_stats", time.Minute))},
+			want: []string{`metric "instance_up" is defined for spec.database and is asked for as the ` +
+				`built-in metric by additional database "a"` + oneDefinition},
+		},
 		// The operator gives every additional database instance_up.
 		"instance_up of one's own next to the one the operator adds": {
 			metrics: pgpilotv1.MetricsSpec{FromLibraries: []pgpilotv1.LibraryRef{{Name: "relations"}}},

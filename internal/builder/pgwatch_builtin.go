@@ -80,6 +80,9 @@ type builtinRegistry struct {
 	// instanceLevel names the metrics the registry marks as describing the
 	// whole server, not the database they are read through.
 	instanceLevel map[string]bool
+	// storageName holds, for the metrics that have one, the name pgwatch
+	// hands their measurements on under in place of their own.
+	storageName map[string]string
 }
 
 // loadBuiltinRegistry parses the embedded registry, once: it is a quarter of
@@ -105,16 +108,21 @@ func parseRegistry(raw []byte) (*builtinRegistry, error) {
 		presets:     make(map[string]pgwatchPreset, len(parsed.Presets)),
 
 		instanceLevel: map[string]bool{},
+		storageName:   map[string]string{},
 	}
 	for name, node := range parsed.Metrics {
 		var marks struct {
-			IsInstanceLevel bool `yaml:"is_instance_level"`
+			IsInstanceLevel bool   `yaml:"is_instance_level"`
+			StorageName     string `yaml:"storage_name"`
 		}
 		if err := node.Decode(&marks); err != nil {
 			return nil, fmt.Errorf("parse embedded pgwatch metrics.yaml: metric %q: %w", name, err)
 		}
 		if marks.IsInstanceLevel {
 			registry.instanceLevel[name] = true
+		}
+		if marks.StorageName != "" {
+			registry.storageName[name] = marks.StorageName
 		}
 		registry.metrics[name] = &node
 	}
