@@ -1,0 +1,21 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: pinned-image
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+  image:
+    repository: registry.example.com/mirror/pgwatch
+    tag: 6.1.0
+    pullPolicy: Always
+    pullSecrets:
+      - name: mirror-pull

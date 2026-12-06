@@ -1,0 +1,21 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: custom-tags
+spec:
+  database:
+    host: "2001:db8::10"
+    port: 5433
+    database: "App DB"
+    sslmode: require
+    credentialsSecret:
+      name: pg-creds
+    customTags:
+      env: production
+      namespace: claimed-by-the-author
+      team: "data & analytics"
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true

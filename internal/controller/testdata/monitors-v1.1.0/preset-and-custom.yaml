@@ -1,0 +1,32 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: preset-and-custom
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+      usernameKey: user
+      passwordKey: pass
+  metrics:
+    preset: exhaustive
+    custom:
+      - name: queue_depth
+        description: Rows that wait in the queue
+        interval: 30s
+        sqls:
+          "14": |
+            SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS depth FROM queue
+          "17": |
+            SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS depth FROM queue_v2
+        gauges:
+          - "*"
+      - name: db_size
+        interval: 10m
+        sqls:
+          "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, pg_database_size(current_database()) AS size_b
+  sinks:
+    prometheus:
+      enabled: true

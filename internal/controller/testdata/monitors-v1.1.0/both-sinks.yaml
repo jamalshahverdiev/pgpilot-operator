@@ -1,0 +1,19 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: both-sinks
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+      port: 9200
+    grpc:
+      enabled: true
+      endpoint: receiver.monitoring.svc:5000

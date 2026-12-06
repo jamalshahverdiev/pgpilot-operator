@@ -70,6 +70,7 @@ The tests named here fail when one side is forgotten.
 | the pgwatch release | see below | builder and collector tests |
 | the version of the operator or of the chart | never by hand: `make release-prepare` writes it into every place (`docs/releasing.md`) | `TestVersions_ImageTagIsConsistent`, `TestRelease_TheTreeIsConsistentWithItsChangelog` |
 | a workflow | the checking workflows share rules (pinned actions, read-only token, time limits); `release.yml` and `dockerhub-description.yml` have their own | `TestWorkflows_AreLeastPrivilegeAndBounded`, `TestReleaseWorkflow_PublishesOnlyWhatWasChecked`, `TestDockerHubDescription_IsWrittenByTheReleaseAndOnRequest` |
+| what the builder renders for a monitor | `internal/controller/testdata/monitors-v1.1.0/*.rendered.yaml`, only where the change is meant (`UPDATE_PINNED_RENDERING=1`), and the upgrade notes of the changelog | the envtest spec "Monitors stored by the release before" |
 | the install command or the first monitor of `README.md` | `docs/dockerhub.md`, the page of the repository on Docker Hub, which repeats them | `TestDockerHubOverview_RepeatsTheReadme` |
 
 ## After a change
@@ -119,6 +120,15 @@ cluster that is meant for it.
   (`finalizer_release.go`, `image_migration.go`) run at start and are tested
   against stored objects of that release
   (`internal/controller/testdata/crds-v1.0.2`).
+- **A stored monitor is rendered as before.** What the last release
+  generated for a set of monitors is kept in
+  `internal/controller/testdata/monitors-v1.1.0`, next to the CRDs of that
+  release. A change of the builder that changes one of those files replaces
+  the collector of every such monitor at the upgrade, and a default added to
+  a CRD changes every stored spec: both fail the spec "Monitors stored by
+  the release before". Where the change is meant, write the files again
+  (`UPDATE_PINNED_RENDERING=1 make test`), read their diff, and say in the
+  changelog what an upgrade does.
 
 ## Tests
 

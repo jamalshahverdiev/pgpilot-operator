@@ -13,6 +13,16 @@
   [docs/releasing.md](docs/releasing.md). A pre-release leaves the page as
   it is.
 
+### Tests
+
+- **What v1.1.0 rendered is pinned.** A set of monitors as a user of v1.1.0
+  wrote them is stored under the CRDs of that release, upgraded to the CRDs
+  of the tree and rendered by the current builder. A ConfigMap, Deployment,
+  Service, ServiceMonitor or Secret that comes out differently fails the
+  test, and so does a stored spec that reads differently under the new
+  CRDs: either would replace collectors, or change monitors, at an upgrade
+  that says nothing of it.
+
 ### Documentation
 
 - [docs/upgrading.md](docs/upgrading.md) was held to an upgrade from v1.0.1

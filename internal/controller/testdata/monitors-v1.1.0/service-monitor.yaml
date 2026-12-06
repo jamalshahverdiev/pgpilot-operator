@@ -1,0 +1,20 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: service-monitor
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+  serviceMonitor:
+    interval: 30s
+    scrapeTimeout: 20s
+    labels:
+      release: kube-prometheus-stack

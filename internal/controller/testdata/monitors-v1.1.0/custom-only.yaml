@@ -1,0 +1,20 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: custom-only
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    custom:
+      - name: queue_depth
+        interval: 1m
+        masterOnly: true
+        sqls:
+          "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS depth FROM queue
+  sinks:
+    prometheus:
+      enabled: true

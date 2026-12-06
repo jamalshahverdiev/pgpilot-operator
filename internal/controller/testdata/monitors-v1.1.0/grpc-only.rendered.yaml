@@ -1,0 +1,113 @@
+apiVersion: v1
+data:
+  sources.yaml: |
+    - conn_str: postgresql://pg.example.com:5432/appdb?sslmode=disable
+      custom_tags:
+        namespace: team-pinned
+      is_enabled: true
+      kind: postgres
+      name: grpc-only
+      preset_metrics: basic
+immutable: true
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: grpc-only
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: grpc-only
+  name: pgpilot-grpc-only-config-0a67ce731d
+  namespace: team-pinned
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: grpc-only
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: grpc-only
+  name: pgpilot-grpc-only
+  namespace: team-pinned
+spec:
+  minReadySeconds: 60
+  replicas: 1
+  revisionHistoryLimit: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: grpc-only
+      app.kubernetes.io/name: pgpilot-monitor
+  strategy: {}
+  template:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: tmp
+        pgpilot.io/config-hash: 0a67ce731d26e3d67657bd67867f1fd55ddfabf1176df574449b33198e92067b
+        pgpilot.io/credentials-version: credentials-version-of-the-test
+      labels:
+        app.kubernetes.io/component: pgwatch
+        app.kubernetes.io/instance: grpc-only
+        app.kubernetes.io/managed-by: pgpilot-operator
+        app.kubernetes.io/name: pgpilot-monitor
+        pgpilot.io/monitor: grpc-only
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --sources
+        - /etc/pgwatch/sources.yaml
+        - --web-disable=all
+        - --sink
+        - grpc://receiver.monitoring.svc:5000?sslrootca=/etc/pgwatch-tls/grpc-ca/ca.crt
+        env:
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              key: username
+              name: pg-creds
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: password
+              name: pg-creds
+        image: cybertecpostgresql/pgwatch:6.2.0
+        name: pgwatch
+        resources: {}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65534
+        volumeMounts:
+        - mountPath: /etc/pgwatch
+          name: pgwatch-config
+          readOnly: true
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /etc/pgwatch-tls/grpc-ca
+          name: grpc-ca
+          readOnly: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: default
+      volumes:
+      - configMap:
+          name: pgpilot-grpc-only-config-0a67ce731d
+        name: pgwatch-config
+      - emptyDir: {}
+        name: tmp
+      - name: grpc-ca
+        secret:
+          defaultMode: 292
+          items:
+          - key: ca.crt
+            path: ca.crt
+          secretName: receiver-ca
+status: {}

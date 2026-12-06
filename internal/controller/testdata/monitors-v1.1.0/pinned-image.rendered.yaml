@@ -1,0 +1,180 @@
+apiVersion: v1
+data:
+  sources.yaml: |
+    - conn_str: postgresql://pg.example.com:5432/appdb?sslmode=disable
+      custom_tags:
+        namespace: team-pinned
+      is_enabled: true
+      kind: postgres
+      name: pinned-image
+      preset_metrics: basic
+immutable: true
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: pinned-image
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: pinned-image
+  name: pgpilot-pinned-image-config-54cc07e12a
+  namespace: team-pinned
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: pinned-image
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: pinned-image
+  name: pgpilot-pinned-image
+  namespace: team-pinned
+spec:
+  replicas: 1
+  revisionHistoryLimit: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: pinned-image
+      app.kubernetes.io/name: pgpilot-monitor
+  strategy: {}
+  template:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: tmp
+        pgpilot.io/config-hash: 54cc07e12a509f0b009a98f94f16e3f4900ba0807d48a98fb60de756cc2165ec
+        pgpilot.io/credentials-version: credentials-version-of-the-test
+      labels:
+        app.kubernetes.io/component: pgwatch
+        app.kubernetes.io/instance: pinned-image
+        app.kubernetes.io/managed-by: pgpilot-operator
+        app.kubernetes.io/name: pgpilot-monitor
+        pgpilot.io/monitor: pinned-image
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --sources
+        - /etc/pgwatch/sources.yaml
+        - --web-disable=all
+        - --sink
+        - prometheus://0.0.0.0:9187
+        env:
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              key: username
+              name: pg-creds
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: password
+              name: pg-creds
+        image: registry.example.com/mirror/pgwatch:6.1.0
+        imagePullPolicy: Always
+        livenessProbe:
+          failureThreshold: 3
+          initialDelaySeconds: 15
+          periodSeconds: 20
+          successThreshold: 1
+          tcpSocket:
+            port: 9187
+          timeoutSeconds: 5
+        name: pgwatch
+        ports:
+        - containerPort: 9187
+          name: metrics
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          successThreshold: 1
+          tcpSocket:
+            port: 9187
+          timeoutSeconds: 5
+        resources: {}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65534
+        volumeMounts:
+        - mountPath: /etc/pgwatch
+          name: pgwatch-config
+          readOnly: true
+        - mountPath: /tmp
+          name: tmp
+      imagePullSecrets:
+      - name: mirror-pull
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: default
+      volumes:
+      - configMap:
+          name: pgpilot-pinned-image-config-54cc07e12a
+        name: pgwatch-config
+      - emptyDir: {}
+        name: tmp
+status: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: pinned-image
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: pinned-image
+  name: pgpilot-pinned-image
+  namespace: team-pinned
+spec:
+  ports:
+  - name: metrics
+    port: 9187
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/instance: pinned-image
+    app.kubernetes.io/name: pgpilot-monitor
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: pinned-image
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: pinned-image
+  name: pgpilot-pinned-image
+  namespace: team-pinned
+spec:
+  endpoints:
+  - interval: 30s
+    metricRelabelings:
+    - action: replace
+      regex: team-pinned
+      replacement: ""
+      sourceLabels:
+      - exported_namespace
+      targetLabel: exported_namespace
+    port: metrics
+    scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+    - team-pinned
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: pinned-image
+      app.kubernetes.io/name: pgpilot-monitor
