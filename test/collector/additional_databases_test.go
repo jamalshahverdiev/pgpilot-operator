@@ -246,27 +246,33 @@ func TestAdditionalDatabasesEachReadTheirOwnFrozenXID(t *testing.T) {
 		}
 		return found[0].value, nil
 	}
-	// Several rounds: with the cache, whichever database is asked first in
-	// a round is what both export.
-	for round := range 3 {
-		if round > 0 {
-			time.Sleep(6 * time.Second)
+	apart := func(got samples) error {
+		young, err := age(got, "frozen_new")
+		if err != nil {
+			return err
 		}
-		c.eventually("the age of each database under its own name", func(got samples) error {
-			young, err := age(got, "frozen_new")
-			if err != nil {
-				return err
-			}
-			old, err := age(got, "frozen_old")
-			if err != nil {
-				return err
-			}
-			if old-young < passed/2 {
-				return fmt.Errorf("round %d: frozen_new is exported with the age %v and frozen_old with %v: "+
-					"one was read for the other", round, young, old)
-			}
-			return nil
-		})
+		old, err := age(got, "frozen_old")
+		if err != nil {
+			return err
+		}
+		if old-young < passed/2 {
+			return fmt.Errorf("frozen_new is exported with the age %v and frozen_old with %v: one was read for the other",
+				young, old)
+		}
+		return nil
+	}
+	c.eventually("the age of each database under its own name", apart)
+	// And at every look after that, for longer than the cache keeps a
+	// value. With the cache each database is right only in the moment both
+	// are read at once, and exports what the other one read from then on.
+	for deadline := time.Now().Add(45 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
+		got, err := c.scrape()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := apart(got); err != nil {
+			t.Fatal(err)
+		}
 	}
 	c.expectCleanLog()
 }
