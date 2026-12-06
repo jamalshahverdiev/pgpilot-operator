@@ -88,7 +88,8 @@ ServiceAccount token.
 
 A `PgpilotMetricLibrary` holds SQL that runs in the database of every monitor
 of its namespace that lists it under `fromLibraries`, as that monitor's
-monitoring role. A change of the library reaches those databases without
+monitoring role: in the database of `spec.database` where `spec.metrics`
+lists it, and in each additional database that lists it. A change of the library reaches those databases without
 anyone touching the monitors: the operator renders the configuration again
 and replaces every collector that lists it. A metric of a library takes the
 place of the preset's metric of the same name.

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	pgpilotv1 "github.com/jamalshahverdiev/pgpilot-operator/api/v1"
 )
@@ -81,7 +82,7 @@ func additionalDatabases(monitor *pgpilotv1.PgpilotMonitor) []pgpilotv1.Addition
 // additionalSources renders the source of each additional database: the
 // server, the certificates and the sslmode of spec.database, another
 // database, and the metrics the entry lists.
-func additionalSources(monitor *pgpilotv1.PgpilotMonitor) []pgwatchSource {
+func additionalSources(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) []pgwatchSource {
 	entries := additionalDatabases(monitor)
 	sources := make([]pgwatchSource, 0, len(entries))
 	for i := range entries {
@@ -93,7 +94,7 @@ func additionalSources(monitor *pgpilotv1.PgpilotMonitor) []pgwatchSource {
 			ConnStr:       buildConnStr(database),
 			Kind:          "postgres",
 			IsEnabled:     true,
-			CustomMetrics: additionalIntervals(entry),
+			CustomMetrics: additionalIntervals(entry, merged.Additional[entry.Name]),
 			CustomTags:    additionalTags(monitor, entry),
 		})
 	}
@@ -101,12 +102,26 @@ func additionalSources(monitor *pgpilotv1.PgpilotMonitor) []pgwatchSource {
 }
 
 // additionalIntervals is what is collected from an additional database, and
-// how often, in seconds.
-func additionalIntervals(entry *pgpilotv1.AdditionalDatabase) map[string]int {
-	intervals := make(map[string]int, len(entry.Metrics.Builtin)+1)
+// how often, in seconds: instance_up, the metrics it lists as built-in, and
+// those of its libraries.
+//
+// A metric of a library that carries the name of a listed one is collected
+// at the interval of the list, unless its definition names one: as for a
+// preset, a definition that changes a statement and says nothing about the
+// interval is no request for another one.
+func additionalIntervals(entry *pgpilotv1.AdditionalDatabase, own MergedMetrics) map[string]int {
+	intervals := make(map[string]int, len(entry.Metrics.Builtin)+len(own.Intervals)+1)
 	intervals[InstanceUpMetric] = instanceUpInterval
+	listed := make(map[string]bool, len(entry.Metrics.Builtin))
 	for _, metric := range entry.Metrics.Builtin {
 		intervals[metric.Name] = max(int(metric.Interval.Seconds()), 1)
+		listed[metric.Name] = true
+	}
+	for name, interval := range own.Intervals {
+		if listed[name] && own.IntervalUnset[name] {
+			continue
+		}
+		intervals[name] = interval
 	}
 	return intervals
 }
@@ -122,16 +137,17 @@ func additionalTags(monitor *pgpilotv1.PgpilotMonitor, entry *pgpilotv1.Addition
 }
 
 // ValidateAdditionalDatabases checks what the additional databases of a
-// monitor list against the registry of the pgwatch release the operator is
-// built for. It returns nil or an *InvalidMetricsError.
+// monitor collect. It returns nil or an *InvalidMetricsError.
 //
-// pgwatch skips a name it has no definition for without a word: the
-// collector would run, look healthy and collect nothing for it.
+// The names an entry lists as built-in are looked up in the registry of the
+// pgwatch release the operator is built for: pgwatch skips a name it has no
+// definition for without a word, and the collector would run, look healthy
+// and collect nothing for it.
 //
-// merged is what spec.metrics comes to. A collector has one definition for a
-// name, for all its databases: a metric the monitor defines itself under the
-// name of a built-in one would be what an additional database gets that
-// asked for the built-in one.
+// And a collector has one definition for a name, for all its databases. A
+// name that one database defines for itself, through spec.metrics or a
+// library, is what every other database gets that asks for it, whatever it
+// meant by the name. merged is what MergeMonitorMetrics returns.
 func ValidateAdditionalDatabases(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) error {
 	if !HasAdditionalDatabases(monitor) {
 		return nil
@@ -142,37 +158,127 @@ func ValidateAdditionalDatabases(monitor *pgpilotv1.PgpilotMonitor, merged Merge
 	}
 	var problems []string
 	for _, entry := range additionalDatabases(monitor) {
+		own := merged.Additional[entry.Name].Definitions
 		for _, metric := range entry.Metrics.Builtin {
-			if problem := builtinProblem(registry, merged, metric); problem != "" {
+			_, defined := own[metric.Name]
+			if problem := builtinProblem(registry, metric, defined); problem != "" {
 				problems = append(problems, fmt.Sprintf("additional database %s: %s %s",
 					quoted(entry.Name), quoted(metric.Name), problem))
 			}
 		}
 	}
+	problems = append(problems, definitionConflicts(registry, monitor, merged)...)
 	if len(problems) == 0 {
 		return nil
 	}
 	return &InvalidMetricsError{Problems: problems}
 }
 
-// builtinProblem says why a metric cannot be collected from an additional
-// database, or "".
-func builtinProblem(registry *builtinRegistry, merged MergedMetrics, metric pgpilotv1.BuiltinMetric) string {
-	if _, known := registry.metrics[metric.Name]; !known {
-		return fmt.Sprintf("is not a metric of pgwatch %s", PgwatchVersion)
-	}
-	if kind := registry.otherSourceKind(metric.Name); kind != "" {
-		return fmt.Sprintf("is a pgwatch metric for %s sources, not for a PostgreSQL database", kind)
-	}
-	if _, own := merged.Definitions[metric.Name]; own {
-		return "is also the name of a metric this monitor defines itself, in spec.metrics.custom or in a library " +
-			"it lists; a collector has one definition for a name, and the additional database would be given " +
-			"that one in place of the built-in metric"
+// builtinProblem says why a metric an additional database lists cannot be
+// collected from it, or "". A name the database defines through a library is
+// no name of the registry: the list then only says how often.
+func builtinProblem(registry *builtinRegistry, metric pgpilotv1.BuiltinMetric, defined bool) string {
+	if !defined {
+		if _, known := registry.metrics[metric.Name]; !known {
+			return fmt.Sprintf("is not a metric of pgwatch %s", PgwatchVersion)
+		}
+		if kind := registry.otherSourceKind(metric.Name); kind != "" {
+			return fmt.Sprintf("is a pgwatch metric for %s sources, not for a PostgreSQL database", kind)
+		}
 	}
 	if metric.Interval.Duration < minMetricInterval {
 		return fmt.Sprintf("has the interval %s, below the minimum of %s", metric.Interval.Duration, minMetricInterval)
 	}
 	return ""
+}
+
+// primaryDatabase is how the database of spec.database is called in a
+// message about the databases of a monitor.
+const primaryDatabase = "spec.database"
+
+// metricUse is one database of a monitor that collects a metric.
+type metricUse struct {
+	database string
+	// definition is the one the database brings for the name, nil where it
+	// asks for the built-in metric.
+	definition *MetricDef
+}
+
+// definitionConflicts returns the names that would mean one thing for one
+// database of the collector and another for another one, sorted.
+func definitionConflicts(
+	registry *builtinRegistry, monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics,
+) []string {
+	uses := map[string][]metricUse{}
+	collect := func(database string, names []string, own map[string]MetricDef) {
+		for _, name := range names {
+			use := metricUse{database: database}
+			if definition, has := own[name]; has {
+				use.definition = &definition
+			}
+			uses[name] = append(uses[name], use)
+		}
+	}
+
+	// What spec.database collects: the metrics the monitor defines, and
+	// those of its preset.
+	primary := maps.Clone(registry.presets[merged.Preset].Metrics)
+	if primary == nil {
+		primary = map[string]int{}
+	}
+	for name := range merged.Definitions {
+		primary[name] = 0
+	}
+	collect(primaryDatabase, slices.Collect(maps.Keys(primary)), merged.Definitions)
+	for _, entry := range additionalDatabases(monitor) {
+		own := merged.Additional[entry.Name]
+		collect("additional database "+quoted(entry.Name),
+			slices.Collect(maps.Keys(additionalIntervals(&entry, own))), own.Definitions)
+	}
+
+	var problems []string
+	for _, name := range slices.Sorted(maps.Keys(uses)) {
+		if problem := conflictOf(uses[name]); problem != "" {
+			problems = append(problems, fmt.Sprintf("metric %s %s; a collector has one definition for a name",
+				quoted(name), problem))
+		}
+	}
+	return problems
+}
+
+// conflictOf says how the databases that collect one metric disagree about
+// what it is, or "".
+func conflictOf(uses []metricUse) string {
+	var builtin, defined []string
+	var first *MetricDef
+	differently := ""
+	for _, use := range uses {
+		switch {
+		case use.definition == nil:
+			builtin = append(builtin, use.database)
+		case first == nil:
+			first = use.definition
+			defined = append(defined, use.database)
+		case sameDefinition(*first, *use.definition):
+			defined = append(defined, use.database)
+		case differently == "":
+			differently = use.database
+		}
+	}
+	switch {
+	case differently != "":
+		return fmt.Sprintf("is defined in one way for %s and in another for %s", defined[0], differently)
+	case len(defined) > 0 && len(builtin) > 0:
+		return fmt.Sprintf("is defined for %s and is asked for as the built-in metric by %s",
+			strings.Join(defined, ", "), strings.Join(builtin, ", "))
+	}
+	return ""
+}
+
+// sameDefinition reports whether two definitions are the same to pgwatch.
+func sameDefinition(a, b MetricDef) bool {
+	return maps.Equal(a.SQLs, b.SQLs) && slices.Equal(a.Gauges, b.Gauges) &&
+		a.IsInstanceLevel == b.IsInstanceLevel && a.NodeStatus == b.NodeStatus && a.Description == b.Description
 }
 
 // otherSourceKind names the kind of source a metric is collected from when

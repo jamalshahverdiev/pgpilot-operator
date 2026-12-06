@@ -268,6 +268,8 @@ func kindOf(obj client.Object) string {
 		return "Secret"
 	case *monitoringv1.ServiceMonitor:
 		return "ServiceMonitor"
+	case *pgpilotv1.PgpilotMetricLibrary:
+		return "PgpilotMetricLibrary"
 	}
 	return "other"
 }

@@ -270,7 +270,7 @@ func startCollector(
 ) *collector {
 	t.Helper()
 
-	merged := builder.MergeMetrics(monitor.Spec.Metrics, libraries)
+	merged := builder.MergeMonitorMetrics(monitor, libraries)
 	configMap, hash, err := builder.BuildConfigMap(monitor, merged)
 	if err != nil {
 		t.Fatalf("BuildConfigMap: %v", err)

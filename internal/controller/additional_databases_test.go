@@ -151,7 +151,8 @@ func TestReconcile_AnAdditionalDatabaseThatCannotBeCollected(t *testing.T) {
 			t.Errorf("got %+v, %v, applied %v", result, err, h.applied)
 		}
 		h.expectCondition("Ready", metav1.ConditionFalse, "InvalidMetric",
-			`additional database "app": "table_stats" is also the name of a metric this monitor defines itself`)
+			`spec.additionalDatabases cannot be used: metric "table_stats" is defined for spec.database and is `+
+				`asked for as the built-in metric by additional database "app"; a collector has one definition for a name`)
 	})
 
 	// What is wrong with a definition is said first: it is what the
@@ -294,11 +295,16 @@ var _ = Describe("Additional databases in the API", func() {
 		for i := range 32 {
 			tags[fmt.Sprintf("tag_%02d", i)] = strings.Repeat("v", 63)
 		}
+		libraries := make([]any, 0, 32)
+		for i := range 32 {
+			libraries = append(libraries, map[string]any{"name": fmt.Sprintf("l%02d%s", i, strings.Repeat("b", 250))})
+		}
 		databases := make([]any, 0, 8)
 		for i := range 8 {
 			entry := database(fmt.Sprintf("d%d%s", i, strings.Repeat("a", 61)),
 				fmt.Sprintf("%d%s", i, strings.Repeat("ö", 31)), metrics...)
 			entry["customTags"] = tags
+			entry["metrics"].(map[string]any)["fromLibraries"] = libraries
 			databases = append(databases, entry)
 		}
 		accepted(monitorWith(databases...))
@@ -361,13 +367,47 @@ var _ = Describe("Additional databases in the API", func() {
 	})
 
 	It("refuses a database that collects nothing", func() {
+		const nothing = "at least one of builtin or fromLibraries must be set"
 		expectInvalid(monitorWith(map[string]any{"name": "app", "database": "one"}),
 			"spec.additionalDatabases[0].metrics", "Required value")
-		expectInvalid(monitorWith(map[string]any{"name": "app", "database": "one", "metrics": map[string]any{}}),
-			"spec.additionalDatabases[0].metrics.builtin", "Required value")
-		expectInvalid(monitorWith(map[string]any{
-			"name": "app", "database": "one", "metrics": map[string]any{"builtin": []any{}},
-		}), "spec.additionalDatabases[0].metrics.builtin", "at least 1 items")
+		for _, metrics := range []map[string]any{
+			{},
+			{"builtin": []any{}},
+			{"fromLibraries": []any{}},
+			{"builtin": []any{}, "fromLibraries": []any{}},
+		} {
+			expectInvalid(monitorWith(map[string]any{"name": "app", "database": "one", "metrics": metrics}),
+				"spec.additionalDatabases[0].metrics", nothing)
+		}
+	})
+
+	It("takes built-in metrics, libraries, or both", func() {
+		library := map[string]any{"name": "relations"}
+		accepted(monitorWith(map[string]any{
+			"name": "app", "database": "one", "metrics": map[string]any{"fromLibraries": []any{library}},
+		}))
+		accepted(monitorWith(map[string]any{"name": "app", "database": "one", "metrics": map[string]any{
+			"builtin": []any{metric("table_stats", "5m")}, "fromLibraries": []any{library},
+		}}))
+	})
+
+	It("holds the libraries of a database to a name each, and thirty-two", func() {
+		libraries := func(names ...string) map[string]any {
+			refs := make([]any, 0, len(names))
+			for _, name := range names {
+				refs = append(refs, map[string]any{"name": name})
+			}
+			return map[string]any{"name": "app", "database": "one", "metrics": map[string]any{"fromLibraries": refs}}
+		}
+		expectInvalid(monitorWith(libraries("relations", "relations")),
+			"spec.additionalDatabases[0].metrics.fromLibraries[1]", "Duplicate value")
+		expectInvalid(monitorWith(libraries("")), "spec.additionalDatabases[0].metrics.fromLibraries[0].name")
+		names := make([]string, 0, 33)
+		for i := range 33 {
+			names = append(names, fmt.Sprintf("library-%d", i))
+		}
+		accepted(monitorWith(libraries(names[:32]...)))
+		expectInvalid(monitorWith(libraries(names...)), "must have at most 32 items")
 	})
 
 	It("refuses a preset and definitions of its own for an additional database", func() {

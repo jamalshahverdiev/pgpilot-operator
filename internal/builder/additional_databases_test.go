@@ -353,13 +353,14 @@ func TestValidateAdditionalDatabases(t *testing.T) {
 	)
 	want := []string{
 		`additional database "first": "tabel_stats" is not a metric of pgwatch ` + PgwatchVersion,
-		`additional database "first": "index_stats" is also the name of a metric this monitor defines itself, ` +
-			`in spec.metrics.custom or in a library it lists; a collector has one definition for a name, and the ` +
-			`additional database would be given that one in place of the built-in metric`,
 		`additional database "first": "pgpool_stats" is a pgwatch metric for pgpool sources, not for a PostgreSQL database`,
 		`additional database "second": "table_stats" has the interval 500ms, below the minimum of 1s`,
 		`additional database "second": "pgbouncer_stats" is a pgwatch metric for pgbouncer sources, ` +
 			`not for a PostgreSQL database`,
+		// After what is wrong with a name, the names that stand for two
+		// things, in their order.
+		`metric "index_stats" is defined for spec.database and is asked for as the built-in metric by ` +
+			`additional database "first"; a collector has one definition for a name`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("problems:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

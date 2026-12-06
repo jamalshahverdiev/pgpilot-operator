@@ -120,7 +120,7 @@ func renderPinned(c client.Client, key types.NamespacedName) string {
 	Expect(builder.HasSink(&monitor)).To(BeTrue(), "%s would report NoSinkEnabled", key.Name)
 	Expect(unusableMetrics(&monitor, libraries)).To(BeEmpty(), "%s would report InvalidMetric", key.Name)
 
-	merged := builder.MergeMetrics(monitor.Spec.Metrics, libraries)
+	merged := builder.MergeMonitorMetrics(&monitor, libraries)
 	config, hash, err := builder.BuildConfigMap(&monitor, merged)
 	Expect(err).NotTo(HaveOccurred())
 	if definitions, has := config.Data[builder.MetricsKey]; has {

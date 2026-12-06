@@ -30,6 +30,12 @@ type MergedMetrics struct {
 	// Built-in preset metrics are NOT included: they are taken from the
 	// registry of the pgwatch release.
 	Definitions map[string]MetricDef
+
+	// Additional holds what the libraries of an additional database come
+	// to, by the name of its entry: Intervals, IntervalUnset and
+	// Definitions, as above. An entry that lists no library has none.
+	// MergeMonitorMetrics fills it.
+	Additional map[string]MergedMetrics
 }
 
 // MetricDef mirrors pgwatch's internal/metrics.Metric, but only the fields
@@ -73,6 +79,66 @@ func MergeMetrics(
 	}
 
 	return m
+}
+
+// MergeMonitorMetrics resolves the metrics of every database of a monitor:
+// what MergeMetrics makes of spec.metrics, and for each additional database
+// what the libraries it lists come to.
+//
+// libraries holds the libraries the monitor names, anywhere and in any
+// order; each list of the monitor is read in its own order. A library that
+// is named and not among them adds nothing: finding them is the caller's.
+func MergeMonitorMetrics(
+	monitor *pgpilotv1.PgpilotMonitor,
+	libraries []pgpilotv1.PgpilotMetricLibrary,
+) MergedMetrics {
+	byName := make(map[string]*pgpilotv1.PgpilotMetricLibrary, len(libraries))
+	for i := range libraries {
+		byName[libraries[i].Name] = &libraries[i]
+	}
+	listed := func(refs []pgpilotv1.LibraryRef) []pgpilotv1.PgpilotMetricLibrary {
+		found := make([]pgpilotv1.PgpilotMetricLibrary, 0, len(refs))
+		for _, ref := range refs {
+			if library, ok := byName[ref.Name]; ok {
+				found = append(found, *library)
+			}
+		}
+		return found
+	}
+
+	merged := MergeMetrics(monitor.Spec.Metrics, listed(monitor.Spec.Metrics.FromLibraries))
+	for i := range monitor.Spec.AdditionalDatabases {
+		entry := &monitor.Spec.AdditionalDatabases[i]
+		if len(entry.Metrics.FromLibraries) == 0 {
+			continue
+		}
+		if merged.Additional == nil {
+			merged.Additional = make(map[string]MergedMetrics)
+		}
+		merged.Additional[entry.Name] = MergeMetrics(pgpilotv1.MetricsSpec{}, listed(entry.Metrics.FromLibraries))
+	}
+	return merged
+}
+
+// LibrariesOf returns the names of the libraries a monitor lists, for
+// spec.database and for its additional databases, each once, in the order
+// they are first named.
+func LibrariesOf(monitor *pgpilotv1.PgpilotMonitor) []string {
+	var names []string
+	seen := map[string]bool{}
+	add := func(refs []pgpilotv1.LibraryRef) {
+		for _, ref := range refs {
+			if !seen[ref.Name] {
+				seen[ref.Name] = true
+				names = append(names, ref.Name)
+			}
+		}
+	}
+	add(monitor.Spec.Metrics.FromLibraries)
+	for i := range monitor.Spec.AdditionalDatabases {
+		add(monitor.Spec.AdditionalDatabases[i].Metrics.FromLibraries)
+	}
+	return names
 }
 
 func addMetric(m *MergedMetrics, md pgpilotv1.MetricDefinition) {

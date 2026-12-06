@@ -165,14 +165,49 @@ spec:
                             - name
                             type: object
                           maxItems: 64
-                          minItems: 1
                           type: array
                           x-kubernetes-list-map-keys:
                           - name
                           x-kubernetes-list-type: map
-                      required:
-                      - builtin
+                        fromLibraries:
+                          description: |-
+                            fromLibraries names PgpilotMetricLibrary objects of the namespace of
+                            the monitor. Every metric of a library that is listed is collected
+                            from this database, at the interval its definition gives.
+
+                            A metric of a library that carries the name of one under builtin
+                            takes its place, at the interval given there unless the definition
+                            names one of its own. Of two listed libraries that define a name, the
+                            later one is used.
+
+                            The collector has one definition for a name, for all its databases.
+                            A name that would mean one statement for this database and another
+                            for spec.database or for another additional database is reported as
+                            InvalidMetric.
+                          items:
+                            description: |-
+                              LibraryRef points to a PgpilotMetricLibrary in the same namespace.
+                              Cross-namespace references are intentionally not supported in v1.0.0.
+                            properties:
+                              name:
+                                description: name of the PgpilotMetricLibrary.
+                                maxLength: 253
+                                minLength: 1
+                                type: string
+                            required:
+                            - name
+                            type: object
+                          maxItems: 32
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
                       type: object
+                      x-kubernetes-validations:
+                      - message: at least one of builtin or fromLibraries must be
+                          set
+                        rule: (has(self.builtin) && size(self.builtin) > 0) || (has(self.fromLibraries)
+                          && size(self.fromLibraries) > 0)
                     name:
                       description: |-
                         name tells the databases of the monitor apart. The measurements of
