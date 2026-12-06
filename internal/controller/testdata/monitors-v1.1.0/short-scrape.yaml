@@ -1,0 +1,17 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: short-scrape
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+  serviceMonitor:
+    interval: 5s

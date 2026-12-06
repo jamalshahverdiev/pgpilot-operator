@@ -1105,8 +1105,7 @@ func (r *PgpilotMonitorReconciler) resolveCertificates(
 
 	// One token for everything the pod takes from Secrets. Each part is
 	// already one that says nothing about what a Secret holds.
-	sum := sha256.Sum256([]byte(strings.Join(versions, "/")))
-	creds.fromSecret, creds.version = true, hex.EncodeToString(sum[:8])
+	creds.fromSecret, creds.version = true, versionOfAll(versions)
 	creds.message += "; certificates are mounted from " + strings.Join(names, ", ")
 	return creds, nil
 }
@@ -1123,6 +1122,14 @@ func (r *PgpilotMonitorReconciler) resolveCertificates(
 // annotations change.
 func credentialsVersion(secret *corev1.Secret) string {
 	sum := sha256.Sum256([]byte(string(secret.UID) + "/" + secret.ResourceVersion))
+	return hex.EncodeToString(sum[:8])
+}
+
+// versionOfAll makes one token of the versions of several Secrets, in the
+// order given. It is on the pod template too: made differently, it replaces
+// the pod of every monitor that mounts a certificate.
+func versionOfAll(versions []string) string {
+	sum := sha256.Sum256([]byte(strings.Join(versions, "/")))
 	return hex.EncodeToString(sum[:8])
 }
 

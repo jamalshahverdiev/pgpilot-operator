@@ -1,0 +1,38 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: libraries-only
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    fromLibraries:
+      - name: without-intervals
+    custom:
+      - name: locks_waiting
+        isInstanceLevel: true
+        sqls:
+          "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS waiting FROM pg_locks WHERE NOT granted
+  sinks:
+    prometheus:
+      enabled: true
+---
+apiVersion: pgpilot.io/v1
+kind: PgpilotMetricLibrary
+metadata:
+  name: without-intervals
+spec:
+  metrics:
+    - name: sessions_idle
+      isInstanceLevel: true
+      sqls:
+        "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS idle FROM pg_stat_activity WHERE state = 'idle'
+    - name: tables_total
+      interval: 1h
+      gauges:
+        - total
+      sqls:
+        "14": SELECT (extract(epoch from now())*1e9)::int8 AS epoch_ns, count(*) AS total FROM pg_class WHERE relkind = 'r'

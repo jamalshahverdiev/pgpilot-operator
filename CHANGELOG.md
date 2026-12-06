@@ -15,13 +15,16 @@
 
 ### Tests
 
-- **What v1.1.0 rendered is pinned.** A set of monitors as a user of v1.1.0
-  wrote them is stored under the CRDs of that release, upgraded to the CRDs
-  of the tree and rendered by the current builder. A ConfigMap, Deployment,
-  Service, ServiceMonitor or Secret that comes out differently fails the
-  test, and so does a stored spec that reads differently under the new
-  CRDs: either would replace collectors, or change monitors, at an upgrade
-  that says nothing of it.
+- **What v1.1.0 rendered is pinned.** Twenty monitors as a user of v1.1.0
+  wrote them, with their metric libraries, are stored under the CRDs of that
+  release, upgraded to the CRDs of the tree and rendered by the current
+  builder. A ConfigMap, Deployment, Service, ServiceMonitor or Secret that
+  comes out differently fails the test; so does a stored monitor or library
+  that reads differently under the new CRDs, and a manifest of that release
+  that the new CRDs refuse. Each would replace collectors, change stored
+  objects or break a deploy at an upgrade that says nothing of it. How the
+  version of the credentials on the pod template is made is held to the
+  values of v1.1.0 as well.
 
 ### Documentation
 

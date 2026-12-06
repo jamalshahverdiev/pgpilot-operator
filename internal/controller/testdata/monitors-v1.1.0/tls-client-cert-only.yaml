@@ -1,0 +1,26 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: tls-client-cert-only
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    sslmode: verify-ca
+    credentialsSecret:
+      name: pg-creds
+    tls:
+      clientCertSecretRef:
+        name: pg-client
+        certKey: client.crt
+        keyKey: client.key
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+    grpc:
+      enabled: true
+      endpoint: receiver.monitoring.svc:5000
+      tls:
+        caSecretRef: receiver-ca

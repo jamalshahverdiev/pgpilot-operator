@@ -1,0 +1,17 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: mirror-repository
+spec:
+  database:
+    host: 10.20.30.40
+    database: appdb
+    sslmode: prefer
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks: {}
+  image:
+    repository: registry.example.com/mirror/pgwatch
+    pullPolicy: Never

@@ -1,0 +1,29 @@
+apiVersion: pgpilot.io/v1
+kind: PgpilotMonitor
+metadata:
+  name: scrape-and-labels
+spec:
+  database:
+    host: pg.example.com
+    database: appdb
+    credentialsSecret:
+      name: pg-creds
+  metrics:
+    preset: basic
+  sinks:
+    prometheus:
+      enabled: true
+  serviceMonitor:
+    interval: 1500ms
+    labels:
+      release: kube-prometheus-stack
+      team: from-the-service-monitor
+      app.kubernetes.io/name: claimed
+  podMetadata:
+    labels:
+      app.kubernetes.io/name: claimed
+      app.kubernetes.io/instance: claimed
+  serviceMetadata:
+    labels:
+      team: from-the-service
+      app.kubernetes.io/managed-by: claimed

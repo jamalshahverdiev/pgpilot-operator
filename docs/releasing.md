@@ -127,16 +127,19 @@ stored monitor without the changelog saying so
 (`internal/controller/pinned_rendering_test.go`). Once a release is out, the
 next one is measured against it:
 
-1. Copy `config/crd/bases/` of the tag to
-   `internal/controller/testdata/crds-vX.Y.Z/`, and move
-   `internal/controller/testdata/monitors-<the release before>/` to
-   `monitors-vX.Y.Z/`.
+1. In a checkout of the tag, copy `config/crd/bases/` to
+   `internal/controller/testdata/crds-vX.Y.Z/`, remove
+   `crds-<the release before>/` unless a test of a migration still names
+   it, and move `internal/controller/testdata/monitors-<the release
+   before>/` to `monitors-vX.Y.Z/`.
 2. Set `pinnedRelease` in the test to the new version.
 3. Add a manifest for what the release made possible, so that it is held
    from now on.
-4. Write the renderings on the commit of the tag, where they are those of
-   the release: `UPDATE_PINNED_RENDERING=1 make test`, which ends in a
-   failure that says the files were written, then `make test`.
+4. Write the renderings there, where they are those of the release:
+   `UPDATE_PINNED_RENDERING=1 make test`, which ends in a failure that says
+   the files were written, then `make test`.
+5. Bring the result to `main` as a pull request. Where `main` has moved on
+   since the tag, the files are still those of the tag: that is their point.
 
 ## The page on Docker Hub
 

@@ -1,0 +1,187 @@
+apiVersion: v1
+data:
+  sources.yaml: |
+    - conn_str: postgresql://[2001:db8::10]:5432/appdb?sslmode=require&sslrootcert=%2Fetc%2Fpgwatch-tls%2Fdatabase-ca%2Fca.crt
+      custom_tags:
+        namespace: team-pinned
+      is_enabled: true
+      kind: postgres
+      name: tls-ca-only
+      preset_metrics: basic
+immutable: true
+kind: ConfigMap
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: tls-ca-only
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: tls-ca-only
+  name: pgpilot-tls-ca-only-config-3b672a9262
+  namespace: team-pinned
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: tls-ca-only
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: tls-ca-only
+  name: pgpilot-tls-ca-only
+  namespace: team-pinned
+spec:
+  replicas: 1
+  revisionHistoryLimit: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: tls-ca-only
+      app.kubernetes.io/name: pgpilot-monitor
+  strategy: {}
+  template:
+    metadata:
+      annotations:
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: tmp
+        pgpilot.io/config-hash: 3b672a9262c235c512aaff1f1018d99ae8383552b951e923cff3b9239e3f2857
+        pgpilot.io/credentials-version: credentials-version-of-the-test
+      labels:
+        app.kubernetes.io/component: pgwatch
+        app.kubernetes.io/instance: tls-ca-only
+        app.kubernetes.io/managed-by: pgpilot-operator
+        app.kubernetes.io/name: pgpilot-monitor
+        pgpilot.io/monitor: tls-ca-only
+    spec:
+      automountServiceAccountToken: false
+      containers:
+      - args:
+        - --sources
+        - /etc/pgwatch/sources.yaml
+        - --web-disable=all
+        - --sink
+        - prometheus://0.0.0.0:9187
+        env:
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              key: username
+              name: pg-creds
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              key: password
+              name: pg-creds
+        image: cybertecpostgresql/pgwatch:6.2.0
+        livenessProbe:
+          failureThreshold: 3
+          initialDelaySeconds: 15
+          periodSeconds: 20
+          successThreshold: 1
+          tcpSocket:
+            port: 9187
+          timeoutSeconds: 5
+        name: pgwatch
+        ports:
+        - containerPort: 9187
+          name: metrics
+          protocol: TCP
+        readinessProbe:
+          failureThreshold: 3
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          successThreshold: 1
+          tcpSocket:
+            port: 9187
+          timeoutSeconds: 5
+        resources: {}
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          runAsUser: 65534
+        volumeMounts:
+        - mountPath: /etc/pgwatch
+          name: pgwatch-config
+          readOnly: true
+        - mountPath: /tmp
+          name: tmp
+        - mountPath: /etc/pgwatch-tls/database-ca
+          name: database-ca
+          readOnly: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: default
+      volumes:
+      - configMap:
+          name: pgpilot-tls-ca-only-config-3b672a9262
+        name: pgwatch-config
+      - emptyDir: {}
+        name: tmp
+      - name: database-ca
+        secret:
+          defaultMode: 292
+          items:
+          - key: ca.crt
+            path: ca.crt
+          secretName: pg-ca
+status: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: tls-ca-only
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: tls-ca-only
+  name: pgpilot-tls-ca-only
+  namespace: team-pinned
+spec:
+  ports:
+  - name: metrics
+    port: 9187
+    protocol: TCP
+    targetPort: metrics
+  selector:
+    app.kubernetes.io/instance: tls-ca-only
+    app.kubernetes.io/name: pgpilot-monitor
+  type: ClusterIP
+status:
+  loadBalancer: {}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  labels:
+    app.kubernetes.io/component: pgwatch
+    app.kubernetes.io/instance: tls-ca-only
+    app.kubernetes.io/managed-by: pgpilot-operator
+    app.kubernetes.io/name: pgpilot-monitor
+    pgpilot.io/monitor: tls-ca-only
+  name: pgpilot-tls-ca-only
+  namespace: team-pinned
+spec:
+  endpoints:
+  - interval: 30s
+    metricRelabelings:
+    - action: replace
+      regex: team-pinned
+      replacement: ""
+      sourceLabels:
+      - exported_namespace
+      targetLabel: exported_namespace
+    port: metrics
+    scrapeTimeout: 10s
+  namespaceSelector:
+    matchNames:
+    - team-pinned
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: tls-ca-only
+      app.kubernetes.io/name: pgpilot-monitor
