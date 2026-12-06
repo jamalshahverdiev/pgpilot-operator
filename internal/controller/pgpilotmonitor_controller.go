@@ -73,6 +73,13 @@ const (
 	// eventNamespaceTagReplaced is recorded for a monitor whose customTags
 	// name a namespace other than its own.
 	eventNamespaceTagReplaced = "NamespaceTagReplaced"
+	// eventServerLevelMetric is recorded for a monitor whose additional
+	// databases list metrics of the whole server.
+	eventServerLevelMetric = "ServerLevelMetric"
+	// eventBuiltinMetricsOfTheImage is recorded for a monitor whose
+	// additional databases take their built-in metrics from the registry of
+	// an image the monitor names itself.
+	eventBuiltinMetricsOfTheImage = "BuiltinMetricsOfTheImage"
 	// eventScrapeTargetRemoved is recorded when the Service or the
 	// ServiceMonitor of a monitor is deleted because its Prometheus sink was
 	// turned off.
@@ -358,7 +365,7 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 	}
 
 	status.set(conditionConfigGenerated, metav1.ConditionTrue, "ConfigMapUpdated",
-		fmt.Sprintf("ConfigMap %s up to date (hash=%s)", desiredCM.Name, configHash[:12]))
+		fmt.Sprintf("ConfigMap %s up to date (hash=%s)%s", desiredCM.Name, configHash[:12], databasesOf(monitor)))
 	if monitor.Status.ConfigHash != configHash {
 		status.event(corev1.EventTypeNormal, "ConfigMapUpdated",
 			"ConfigMap %s reconciled (hash=%s)", desiredCM.Name, configHash[:12])
@@ -372,6 +379,7 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 					"namespace of the monitor, %q. Use another key for a value of your own",
 				builder.NamespaceTag, claimed, monitor.Namespace)
 		}
+		announceAdditionalDatabases(status, merged)
 	}
 
 	// --- Step 5: Build Deployment. ---
@@ -1185,7 +1193,61 @@ func unusableMetrics(monitor *pgpilotv1.PgpilotMonitor, libraries []pgpilotv1.Pg
 	if err := builder.ValidateMetricDefinitions(monitor.Spec.Metrics.Custom); err != nil {
 		return fmt.Sprintf("spec.metrics.custom cannot be used: %v. %s", err, consequence)
 	}
+	merged := builder.MergeMetrics(monitor.Spec.Metrics, libraries)
+	if err := builder.ValidateAdditionalDatabases(monitor, merged); err != nil {
+		return fmt.Sprintf("spec.additionalDatabases cannot be used: %v. %s", err, consequence)
+	}
 	return ""
+}
+
+// databasesOf says how many databases the collector of a monitor reads, for
+// a monitor that reads more than one.
+func databasesOf(monitor *pgpilotv1.PgpilotMonitor) string {
+	if !builder.HasAdditionalDatabases(monitor) {
+		return ""
+	}
+	return fmt.Sprintf(", %d databases", 1+len(monitor.Spec.AdditionalDatabases))
+}
+
+// announceAdditionalDatabases records what the author of a monitor with
+// additional databases should know and the API server could not say: none of
+// it stops the collector. Like the configuration itself, it is said once for
+// each change of it.
+func announceAdditionalDatabases(status *monitorStatus, merged builder.MergedMetrics) {
+	monitor := status.monitor
+	for i := range monitor.Spec.AdditionalDatabases {
+		entry := &monitor.Spec.AdditionalDatabases[i]
+		if claimed, set := entry.CustomTags[builder.NamespaceTag]; set && claimed != monitor.Namespace {
+			status.event(corev1.EventTypeWarning, eventNamespaceTagReplaced,
+				"customTags.%s of the additional database %q is %q, and is not used: the tag is the operator's "+
+					"and carries the namespace of the monitor, %q. Use another key for a value of your own",
+				builder.NamespaceTag, entry.Name, claimed, monitor.Namespace)
+		}
+	}
+	if serverLevel := builder.ServerLevelMetrics(monitor); len(serverLevel) > 0 {
+		listed := make([]string, 0, len(serverLevel))
+		for _, found := range serverLevel {
+			listed = append(listed, found.Metric+" ("+found.Database+")")
+		}
+		const shown = 8
+		more := ""
+		if len(listed) > shown {
+			more = fmt.Sprintf(" and %d more", len(listed)-shown)
+			listed = listed[:shown]
+		}
+		status.event(corev1.EventTypeWarning, eventServerLevelMetric,
+			"Additional databases list metrics that pgwatch marks as those of the whole server: %s%s. They are "+
+				"the same numbers through whichever database they are read, and are exported once more under the "+
+				"dbname of each database that lists them. Collect them for spec.database alone",
+			strings.Join(listed, ", "), more)
+	}
+	if builder.BuiltinFromAnotherRelease(monitor, merged) {
+		status.event(corev1.EventTypeWarning, eventBuiltinMetricsOfTheImage,
+			"spec.image.tag is %q: the collector takes the built-in metrics of the additional databases from the "+
+				"registry inside that image, and the operator checked their names against pgwatch %s. pgwatch "+
+				"skips a name its registry does not have without saying so",
+			monitor.Spec.Image.Tag, builder.PgwatchVersion)
+	}
 }
 
 func (r *PgpilotMonitorReconciler) serverSideApply(ctx context.Context, obj client.Object) error {

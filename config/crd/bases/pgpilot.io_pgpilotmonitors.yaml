@@ -75,6 +75,129 @@ spec:
           spec:
             description: spec defines the desired state of PgpilotMonitor
             properties:
+              additionalDatabases:
+                description: |-
+                  additionalDatabases are more databases of the same server, read by
+                  the same collector pod over connections of their own: one monitor,
+                  one pod, several databases. Host, port, sslmode, certificates and
+                  credentials are those of spec.database and cannot differ; a database
+                  on another server, or read as another role, is another monitor.
+
+                  spec.database stays the database that spec.metrics belongs to, and
+                  the place for what describes the whole server (WAL, replication,
+                  checkpoints, ...). An additional database lists the metrics that
+                  differ between databases, such as table and index statistics.
+
+                  Every database is at least one more connection of the collector,
+                  and up to as many as pgwatch opens for one database at a time (four
+                  unless PW_MAX_PARALLEL_CONNECTIONS_PER_DB says otherwise in
+                  spec.env). While the pod is being replaced there are two collectors
+                  unless spec.rollout.strategy is Recreate.
+
+                  Adding, changing or removing a database replaces the collector pod.
+                items:
+                  description: |-
+                    AdditionalDatabase is one more database of the server of spec.database
+                    that the collector of the monitor reads.
+                  properties:
+                    customTags:
+                      additionalProperties:
+                        type: string
+                      description: |-
+                        customTags are added to the measurements of this database, on top of
+                        spec.database.customTags; where both have a key, the value given
+                        here is used. The same keys are refused as there, and `namespace` is
+                        the operator's here too.
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: customTags keys must not be empty, must not start
+                          with __ and must not be dbname
+                        rule: self.all(k, size(k) > 0 && !k.startsWith('__') && k
+                          != 'dbname')
+                    database:
+                      description: |-
+                        database is the name of the database, on the server of
+                        spec.database. The role of the monitor has to be allowed to connect
+                        to it.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    metrics:
+                      description: metrics selects what is collected from this database.
+                      properties:
+                        builtin:
+                          description: |-
+                            builtin lists metrics of pgwatch by name, each with the interval it
+                            is collected at. There is no preset here: every preset of pgwatch
+                            holds metrics of the whole server, which spec.database collects
+                            already and which would be exported once more for each database.
+
+                            The names are those of the pgwatch release the operator is built
+                            for; one it does not have is reported as InvalidMetric. pgwatch
+                            collects a metric only from a PostgreSQL version it has a statement
+                            for, and says nothing where it has none.
+
+                            The operator adds `instance_up`, every minute, unless it is listed:
+                            the series that says a database can be reached.
+                          items:
+                            description: BuiltinMetric names a metric of pgwatch's
+                              registry.
+                            properties:
+                              interval:
+                                description: |-
+                                  interval is how often the metric is collected, such as 5m. It is
+                                  required: there is no preset to take one from.
+                                type: string
+                                x-kubernetes-validations:
+                                - message: interval must be a duration of at least
+                                    1s, e.g. 30s, 5m or 1h
+                                  rule: duration(self) >= duration('1s')
+                              name:
+                                description: name of the metric in pgwatch's registry,
+                                  such as `table_stats`.
+                                maxLength: 63
+                                minLength: 1
+                                pattern: ^[a-z_][a-z0-9_]*$
+                                type: string
+                            required:
+                            - interval
+                            - name
+                            type: object
+                          maxItems: 64
+                          minItems: 1
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - name
+                          x-kubernetes-list-type: map
+                      required:
+                      - builtin
+                      type: object
+                    name:
+                      description: |-
+                        name tells the databases of the monitor apart. The measurements of
+                        this one carry the label `dbname` with the value
+                        `<name of the monitor>_<name>`, which no monitor and no other
+                        database of a monitor in the namespace can have: the name of a
+                        monitor has no underscore. Changing the name starts new series and
+                        ends the ones there were.
+                      maxLength: 63
+                      minLength: 1
+                      pattern: ^[a-z0-9]([a-z0-9_-]*[a-z0-9])?$
+                      type: string
+                  required:
+                  - database
+                  - metrics
+                  - name
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: a database can be listed only once
+                  rule: self.all(a, self.exists_one(b, b.database == a.database))
               database:
                 description: database is the PostgreSQL target pgwatch will monitor.
                 properties:
@@ -2185,6 +2308,11 @@ spec:
             - metrics
             - sinks
             type: object
+            x-kubernetes-validations:
+            - message: additionalDatabases must not name the database of spec.database,
+                which is collected already
+              rule: '!has(self.additionalDatabases) || self.additionalDatabases.all(a,
+                a.database != self.database.database)'
           status:
             description: status defines the observed state of PgpilotMonitor
             properties:

@@ -267,6 +267,10 @@ func buildArgs(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) []string
 		args = append(args, "--metrics", configMountPath+"/"+MetricsKey)
 	}
 
+	if HasAdditionalDatabases(monitor) {
+		args = append(args, instanceLevelCacheOffArg)
+	}
+
 	if PrometheusSinkEnabled(monitor) {
 		args = append(args, "--sink", fmt.Sprintf("prometheus://0.0.0.0:%d", prometheusPort(monitor)))
 	}

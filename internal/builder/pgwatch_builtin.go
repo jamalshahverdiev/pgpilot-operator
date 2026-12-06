@@ -77,6 +77,9 @@ type builtinRegistry struct {
 	presetNodes map[string]*yamlv3.Node
 	// presets says what each preset collects, and how often.
 	presets map[string]pgwatchPreset
+	// instanceLevel names the metrics the registry marks as describing the
+	// whole server, not the database they are read through.
+	instanceLevel map[string]bool
 }
 
 // loadBuiltinRegistry parses the embedded registry, once: it is a quarter of
@@ -100,8 +103,19 @@ func parseRegistry(raw []byte) (*builtinRegistry, error) {
 		metrics:     make(map[string]*yamlv3.Node, len(parsed.Metrics)),
 		presetNodes: make(map[string]*yamlv3.Node, len(parsed.Presets)),
 		presets:     make(map[string]pgwatchPreset, len(parsed.Presets)),
+
+		instanceLevel: map[string]bool{},
 	}
 	for name, node := range parsed.Metrics {
+		var marks struct {
+			IsInstanceLevel bool `yaml:"is_instance_level"`
+		}
+		if err := node.Decode(&marks); err != nil {
+			return nil, fmt.Errorf("parse embedded pgwatch metrics.yaml: metric %q: %w", name, err)
+		}
+		if marks.IsInstanceLevel {
+			registry.instanceLevel[name] = true
+		}
 		registry.metrics[name] = &node
 	}
 	for name, node := range parsed.Presets {
