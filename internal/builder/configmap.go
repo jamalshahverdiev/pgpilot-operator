@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +40,16 @@ func BuildConfigMap(
 	// which looks healthy from the outside.
 	if err := ValidatePreset(merged.Preset); err != nil {
 		return nil, "", err
+	}
+	// The libraries of an additional database are not in what MergeMetrics
+	// returns for spec.metrics: rendered from that, the database would lose
+	// their metrics without a word.
+	for i := range monitor.Spec.AdditionalDatabases {
+		entry := &monitor.Spec.AdditionalDatabases[i]
+		if _, has := merged.Additional[entry.Name]; !has && len(entry.Metrics.FromLibraries) > 0 {
+			return nil, "", fmt.Errorf("the libraries of the additional database %q were not resolved "+
+				"(MergeMonitorMetrics)", entry.Name)
+		}
 	}
 
 	sourcesYAML, err := renderSources(monitor, merged)
@@ -173,7 +184,7 @@ func renderSources(monitor *pgpilotv1.PgpilotMonitor, merged MergedMetrics) (str
 
 	// The database of spec.database first, as the only source there was;
 	// then the additional ones.
-	out, err := yaml.Marshal(append([]pgwatchSource{src}, additionalSources(monitor)...))
+	out, err := yaml.Marshal(append([]pgwatchSource{src}, additionalSources(monitor, merged)...))
 	if err != nil {
 		return "", err
 	}
@@ -255,7 +266,15 @@ type pgwatchPreset struct {
 // collector the --metrics flag that points at it: when it has metric
 // definitions of its own.
 func NeedsMetricsFile(merged MergedMetrics) bool {
-	return len(merged.Definitions) > 0
+	if len(merged.Definitions) > 0 {
+		return true
+	}
+	for _, additional := range merged.Additional {
+		if len(additional.Definitions) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // renderMetrics builds the pgwatch metrics.yaml. When a preset is selected
@@ -294,7 +313,15 @@ func renderMetricsFile(merged MergedMetrics, withBuiltinRegistry bool) (string, 
 		presets = registry.presetNodes
 	}
 
-	// Merge user custom definitions on top (override by name).
+	// Merge user custom definitions on top (override by name): those of
+	// spec.metrics and those of the additional databases. The collector
+	// has one definition for a name; that no name stands for two is held
+	// by ValidateAdditionalDatabases before anything is rendered.
+	for _, entry := range slices.Sorted(maps.Keys(merged.Additional)) {
+		for name, def := range merged.Additional[entry].Definitions {
+			metrics[name] = pgwatchMetric(def)
+		}
+	}
 	for name, def := range merged.Definitions {
 		metrics[name] = pgwatchMetric(def)
 	}

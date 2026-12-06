@@ -207,7 +207,8 @@ that gives the operator.
 
 ### LibraryResolveFailed
 
-A `PgpilotMetricLibrary` referenced in `spec.metrics.fromLibraries` does not exist.
+A `PgpilotMetricLibrary` referenced in `spec.metrics.fromLibraries`, or in
+`spec.additionalDatabases[].metrics.fromLibraries`, does not exist.
 
 ```bash
 kubectl get pml -n <namespace>
@@ -221,18 +222,29 @@ Either an additional database lists a metric that cannot be collected from
 it, or a metric definition breaks a rule.
 
 The message begins with `spec.additionalDatabases cannot be used` for the
-first, and names the database and the metric. The name under
+first, and names the database and the metric. Either a name under
 `spec.additionalDatabases[].metrics.builtin` is
 
 - not a metric of the pgwatch release the operator is built for (a typo, or a
   metric of another release): pgwatch would skip it without a word,
-- a metric for a connection pooler (`pgbouncer_stats`, `pgpool_stats`, ...),
-- the name of a metric the monitor defines itself, in `spec.metrics.custom`
-  or in a library it lists. A collector has one definition for a name, for
-  all its databases: give the definition of your own another name.
+- a metric for a connection pooler (`pgbouncer_stats`, `pgpool_stats`, ...).
 
 Fix: correct the name. The names are those under `metrics:` in pgwatch's
 [metric registry](https://github.com/cybertec-postgresql/pgwatch/blob/master/internal/metrics/metrics.yaml).
+
+Or a metric name would mean two things in the one collector, which has one
+definition for a name, for all its databases:
+
+- "is defined in one way for ... and in another for ...": two databases of
+  the monitor bring different definitions of the name, through
+  `spec.metrics` or the libraries they list,
+- "is defined for ... and is asked for as the built-in metric by ...": one
+  database brings a definition under the name of a built-in metric that
+  another one lists, that the preset of `spec.metrics` holds, or that the
+  operator adds (`instance_up`).
+
+Fix: give the definition another name, or list the same library for every
+database that collects the metric.
 
 Otherwise one of the metric definitions the monitor is made of breaks a rule:
 

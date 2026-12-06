@@ -571,6 +571,7 @@ type AdditionalDatabase struct {
 
 // AdditionalDatabaseMetrics selects what is collected from an additional
 // database.
+// +kubebuilder:validation:XValidation:rule="(has(self.builtin) && size(self.builtin) > 0) || (has(self.fromLibraries) && size(self.fromLibraries) > 0)",message="at least one of builtin or fromLibraries must be set"
 type AdditionalDatabaseMetrics struct {
 	// builtin lists metrics of pgwatch by name, each with the interval it
 	// is collected at. There is no preset here: every preset of pgwatch
@@ -584,11 +585,30 @@ type AdditionalDatabaseMetrics struct {
 	//
 	// The operator adds `instance_up`, every minute, unless it is listed:
 	// the series that says a database can be reached.
-	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=64
 	// +listType=map
 	// +listMapKey=name
-	Builtin []BuiltinMetric `json:"builtin"`
+	// +optional
+	Builtin []BuiltinMetric `json:"builtin,omitempty"`
+
+	// fromLibraries names PgpilotMetricLibrary objects of the namespace of
+	// the monitor. Every metric of a library that is listed is collected
+	// from this database, at the interval its definition gives.
+	//
+	// A metric of a library that carries the name of one under builtin
+	// takes its place, at the interval given there unless the definition
+	// names one of its own. Of two listed libraries that define a name, the
+	// later one is used.
+	//
+	// The collector has one definition for a name, for all its databases.
+	// A name that would mean one statement for this database and another
+	// for spec.database or for another additional database is reported as
+	// InvalidMetric.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	FromLibraries []LibraryRef `json:"fromLibraries,omitempty"`
 }
 
 // BuiltinMetric names a metric of pgwatch's registry.

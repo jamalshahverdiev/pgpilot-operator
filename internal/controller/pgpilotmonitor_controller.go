@@ -344,7 +344,7 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 		status.set(conditionConfigGenerated, metav1.ConditionFalse, reasonInvalidMetric, message)
 		return outcome{reason: reasonInvalidMetric, message: message}
 	}
-	merged := builder.MergeMetrics(monitor.Spec.Metrics, libraries)
+	merged := builder.MergeMonitorMetrics(monitor, libraries)
 
 	// --- Step 4: Build ConfigMap. ---
 	desiredCM, configHash, err := buildConfigMap(monitor, merged)
@@ -1162,16 +1162,18 @@ func (r *PgpilotMonitorReconciler) resolveLibraries(
 	ctx context.Context,
 	monitor *pgpilotv1.PgpilotMonitor,
 ) ([]pgpilotv1.PgpilotMetricLibrary, error) {
-	refs := monitor.Spec.Metrics.FromLibraries
-	if len(refs) == 0 {
+	// Those of spec.metrics first and in their order, then what only an
+	// additional database lists: each library once.
+	names := builder.LibrariesOf(monitor)
+	if len(names) == 0 {
 		return nil, nil
 	}
 
-	libs := make([]pgpilotv1.PgpilotMetricLibrary, 0, len(refs))
-	for _, ref := range refs {
+	libs := make([]pgpilotv1.PgpilotMetricLibrary, 0, len(names))
+	for _, name := range names {
 		var lib pgpilotv1.PgpilotMetricLibrary
-		if err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: monitor.Namespace}, &lib); err != nil {
-			return nil, fmt.Errorf("library %q: %w", ref.Name, err)
+		if err := r.Get(ctx, types.NamespacedName{Name: name, Namespace: monitor.Namespace}, &lib); err != nil {
+			return nil, fmt.Errorf("library %q: %w", name, err)
 		}
 		libs = append(libs, lib)
 	}
@@ -1193,7 +1195,7 @@ func unusableMetrics(monitor *pgpilotv1.PgpilotMonitor, libraries []pgpilotv1.Pg
 	if err := builder.ValidateMetricDefinitions(monitor.Spec.Metrics.Custom); err != nil {
 		return fmt.Sprintf("spec.metrics.custom cannot be used: %v. %s", err, consequence)
 	}
-	merged := builder.MergeMetrics(monitor.Spec.Metrics, libraries)
+	merged := builder.MergeMonitorMetrics(monitor, libraries)
 	if err := builder.ValidateAdditionalDatabases(monitor, merged); err != nil {
 		return fmt.Sprintf("spec.additionalDatabases cannot be used: %v. %s", err, consequence)
 	}
@@ -1324,15 +1326,12 @@ func (r *PgpilotMonitorReconciler) libraryToMonitors(
 	}
 
 	var requests []reconcile.Request
-	for _, m := range monitors.Items {
-		for _, ref := range m.Spec.Metrics.FromLibraries {
-			if ref.Name == lib.Name {
-				requests = append(requests, reconcile.Request{
-					Name:      m.Name,
-					Namespace: m.Namespace,
-				})
-				break
-			}
+	for i := range monitors.Items {
+		m := &monitors.Items[i]
+		// For spec.database or for an additional database: the collector
+		// is one, and reads the library either way.
+		if slices.Contains(builder.LibrariesOf(m), lib.Name) {
+			requests = append(requests, reconcile.Request{Name: m.Name, Namespace: m.Namespace})
 		}
 	}
 	return requests

@@ -276,3 +276,88 @@ func TestAdditionalDatabasesEachReadTheirOwnFrozenXID(t *testing.T) {
 	}
 	c.expectCleanLog()
 }
+
+// A metric library listed for additional databases is collected from each of
+// them, through its own connection, and from no database that does not list
+// it. A column that is NULL and a statement that returns no row are no
+// failure of the database: the other series of the metric, and the other
+// metrics, are there.
+func TestAdditionalDatabasesCollectTheirLibraries(t *testing.T) {
+	t.Parallel()
+	databaseWithTable(t, "libs_a", "t")
+	databaseWithTable(t, "libs_b", "t")
+	if out, err := psqlIn("libs_b", "DELETE FROM t WHERE id > 7"); err != nil {
+		t.Fatalf("empty the table of libs_b: %v\n%s", err, out)
+	}
+	// The metric of the library reads the table, which pg_monitor may not.
+	for _, database := range []string{"libs_a", "libs_b"} {
+		if out, err := psqlIn(database, "GRANT SELECT ON t TO "+monitoringUser); err != nil {
+			t.Fatalf("grant in %s: %v\n%s", database, err, out)
+		}
+	}
+
+	const epoch = "SELECT (extract(epoch from now()) * 1e9)::int8 AS epoch_ns, "
+	metric := func(name, columns string) pgpilotv1.MetricDefinition {
+		return pgpilotv1.MetricDefinition{
+			Name: name, Interval: &metav1.Duration{Duration: 5 * time.Second},
+			SQLs: map[string]string{"14": epoch + columns}, Gauges: []string{"*"},
+		}
+	}
+	library := pgpilotv1.PgpilotMetricLibrary{}
+	library.Name, library.Namespace = "relations", "collector-test"
+	library.Spec.Metrics = []pgpilotv1.MetricDefinition{
+		metric("rows_in_t", "(SELECT count(*) FROM t)::int8 AS rows"),
+		metric("with_null", "NULL::int8 AS never_set, 1::int8 AS always_set"),
+		metric("no_rows", "1::int8 AS value WHERE false"),
+	}
+
+	monitor := newMonitor("libs", pgpilotv1.MetricsSpec{Preset: "basic"})
+	for _, name := range []string{"a", "b"} {
+		monitor.Spec.AdditionalDatabases = append(monitor.Spec.AdditionalDatabases, pgpilotv1.AdditionalDatabase{
+			Name: name, Database: "libs_" + name,
+			Metrics: pgpilotv1.AdditionalDatabaseMetrics{FromLibraries: []pgpilotv1.LibraryRef{{Name: "relations"}}},
+		})
+	}
+	c := startCollector(t, monitor, []pgpilotv1.PgpilotMetricLibrary{library}, defaultSecrets())
+
+	rows := func(got samples, dbname string, want float64) error {
+		found := got.find("pgwatch_rows_in_t_rows", map[string]string{"dbname": dbname})
+		if len(found) != 1 || found[0].value != want {
+			return fmt.Errorf("pgwatch_rows_in_t_rows under dbname %s is %+v, want %v", dbname, found, want)
+		}
+		return nil
+	}
+	got := c.eventually("the metrics of a library from each database that lists it", all(
+		up("libs"), up("libs_a"), up("libs_b"),
+		func(got samples) error { return rows(got, "libs_a", 100) },
+		func(got samples) error { return rows(got, "libs_b", 7) },
+		func(got samples) error {
+			for _, dbname := range []string{"libs_a", "libs_b"} {
+				if len(got.find("pgwatch_with_null_always_set", map[string]string{"dbname": dbname})) != 1 {
+					return fmt.Errorf("no pgwatch_with_null_always_set under dbname %s", dbname)
+				}
+			}
+			return nil
+		},
+	))
+
+	if found := got.find("pgwatch_rows_in_t_rows", map[string]string{"dbname": "libs"}); len(found) != 0 {
+		t.Errorf("the database of the monitor, which does not list the library, exports its metric: %+v", found)
+	}
+	for _, name := range got.names("pgwatch_") {
+		if strings.HasPrefix(name, "pgwatch_with_null_never_set") || strings.HasPrefix(name, "pgwatch_no_rows") {
+			t.Errorf("series %s: a NULL or no row at all was exported as a value: %+v", name, got.find(name, nil))
+		}
+	}
+	// Each additional database collects the library and instance_up, and
+	// nothing of the preset of spec.metrics.
+	for _, dbname := range []string{"libs_a", "libs_b"} {
+		for _, name := range seriesOf(got, dbname) {
+			if name != "pgwatch_instance_up" && !strings.HasPrefix(name, "pgwatch_rows_in_t_") &&
+				!strings.HasPrefix(name, "pgwatch_with_null_") {
+				t.Errorf("series %s under dbname %s was not asked for", name, dbname)
+			}
+		}
+	}
+	c.expectCleanLog()
+}

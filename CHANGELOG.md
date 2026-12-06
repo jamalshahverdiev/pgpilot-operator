@@ -15,10 +15,17 @@
   from each. See
   [crd-reference.md](docs/crd-reference.md#specadditionaldatabases) for
   what is collected where and what it means for the number of connections.
-- A name in that list that pgwatch does not have, or that the
-  monitor defines itself, is reported as `InvalidMetric`; a metric of the
-  whole server listed for an additional database is collected and said in a
-  `ServerLevelMetric` event.
+- An additional database can list metric libraries as well
+  (`spec.additionalDatabases[].metrics.fromLibraries`), with or without
+  built-in metrics: their metrics
+  are collected from the databases that list them and from no other. A
+  change of such a library reaches the collector like one of a library of
+  `spec.metrics`.
+- A name among the built-in metrics that pgwatch does not have is reported
+  as `InvalidMetric`, and so is a name that would mean one statement for one
+  database of the monitor and another for the next: the collector has one
+  definition for a name. A metric of the whole server listed for an
+  additional database is collected and said in a `ServerLevelMetric` event.
 - A monitor without additional databases is rendered as before.
 
 ### How the collector pod is replaced

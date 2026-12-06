@@ -129,6 +129,8 @@ spec:
         builtin:
           - {name: table_stats, interval: 5m}
           - {name: index_stats, interval: 15m}
+        fromLibraries:
+          - name: relation-extras  # a PgpilotMetricLibrary of the namespace
       customTags: {app: a}
     - name: app-b
       database: application_b
@@ -141,10 +143,13 @@ spec:
 |-------|------|----------|---------|-------------|
 | `name` | string | yes | | Tells the databases of the monitor apart, and is part of the `dbname` label of the series: `<monitor>_<name>`. Lower-case letters, digits, `-` and `_`, starting and ending with a letter or digit; max 63 chars; each name once. Changing it starts new series |
 | `database` | string | yes | | Name of the database on the server of `spec.database`. 1-63 chars. Each database once, and not the one of `spec.database` |
-| `metrics.builtin` | []BuiltinMetric | yes | | What is collected from this database: metrics of pgwatch by name, 1 to 64, each name once |
+| `metrics.builtin` | []BuiltinMetric | no* | | Metrics of pgwatch by name, each name once; max 64 |
 | `metrics.builtin[].name` | string | yes | | Name of a metric in pgwatch's registry, such as `table_stats`. A lower-case identifier, max 63 chars |
 | `metrics.builtin[].interval` | duration | yes | | How often it is collected, such as `5m`. At least `1s` |
+| `metrics.fromLibraries` | []LibraryRef | no* | | PgpilotMetricLibrary objects of the namespace (`name`, max 253 chars), whose metrics are collected from this database. Each library once; max 32 |
 | `customTags` | map[string]string | no | | Labels of the series of this database, on top of `spec.database.customTags`; where both have a key, the value given here is used. The same keys are refused as there. Max 32 |
+
+\* At least one of `metrics.builtin` and `metrics.fromLibraries` must be set.
 
 **What is shared.** Host, port, `sslmode`, certificates and credentials are
 those of `spec.database`, and cannot differ. A database on another server, or
@@ -161,14 +166,30 @@ which would be collected and exported once more for each database. A metric
 pgwatch marks as one of the whole server is collected where it is listed all
 the same, and the operator says so in a `ServerLevelMetric` event.
 
-The names are checked against the registry of the pgwatch release the
-operator is built for. One it does not have, one that belongs to a connection
-pooler (`pgbouncer_stats`, ...), and one that the monitor itself defines in
-`spec.metrics.custom` or in a library it lists, is reported as
-[`InvalidMetric`](troubleshooting.md#invalidmetric): a collector has one
-definition for a name. pgwatch collects a metric only from PostgreSQL versions
-it has a statement for and says nothing where it has none;
-`autovacuum_scores`, for one, exists from PostgreSQL 19.
+The names under `builtin` are checked against the registry of the pgwatch
+release the operator is built for. One it does not have, and one that belongs
+to a connection pooler (`pgbouncer_stats`, ...), is reported as
+[`InvalidMetric`](troubleshooting.md#invalidmetric). pgwatch collects a
+metric only from PostgreSQL versions it has a statement for and says nothing
+where it has none; `autovacuum_scores`, for one, exists from PostgreSQL 19.
+
+**Libraries.** Every metric of a library listed under `fromLibraries` is
+collected from that database, at the interval its definition gives, or every
+minute where it gives none. A library can be listed for `spec.database`
+(under `spec.metrics`), for additional databases, or for both; it is
+collected from the databases that list it and from no other. Listing a metric
+of the library under `builtin` as well sets how often this database collects
+it, where the definition names no interval: that is how one library is
+collected at different intervals from different databases.
+
+**One definition for a name.** The collector has one definition for a metric
+name, for all its databases. A monitor in which a name would be one statement
+for one database and another for the next is reported as `InvalidMetric`: two
+libraries that define a name differently, listed for two databases; a
+definition under the name of a built-in metric that another database lists,
+or that the preset of `spec.metrics` holds; a definition of `instance_up`,
+which the operator collects from every additional database. The same
+definition for several databases is fine, at whatever intervals.
 
 **Series.** The series of an additional database carry
 `dbname="<monitor>_<name>"` and the `namespace` of the monitor. The name of a
