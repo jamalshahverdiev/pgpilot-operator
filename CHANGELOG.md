@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### How the collector pod is replaced
+
+- **New: `spec.rollout.strategy`.** `Recreate` stops the collector pod
+  before its replacement is started, so that a change of the monitor, of a
+  metric library or of a Secret never has two collectors connected to the
+  database at once. It is for a monitoring role with a `CONNECTION LIMIT`
+  that two collectors do not fit into, and for a namespace whose quota has
+  room for one pod. The price is a gap in the measurements at every
+  replacement, and no collector at all while a change cannot start; a
+  rolling update, which stays the default, keeps the collector that runs
+  until the new one is available. `RollingUpdate` can be named as well.
+  Neither is a limit on connections: see
+  [crd-reference.md](docs/crd-reference.md#specrollout).
+- A monitor that names no strategy is treated as before: the operator does
+  not set the strategy of its Deployment, and a strategy that was patched
+  onto a Deployment by hand stays. Changing the field replaces no pod.
+
 ### Releases
 
 - The repository on Docker Hub, which holds the image and the chart, has a

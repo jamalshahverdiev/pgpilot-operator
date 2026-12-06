@@ -16,7 +16,7 @@ error):
 | Reason | Meaning |
 |--------|---------|
 | `PodRunning` | `Ready` is true: the pod of the current spec is running and available |
-| `RolloutInProgress` | The Deployment is being rolled out. If the monitor was healthy before, the pod of the previous spec keeps collecting until the new one is up |
+| `RolloutInProgress` | The Deployment is being rolled out. If the monitor was healthy before, the pod of the previous spec keeps collecting until the new one is up; with `spec.rollout.strategy: Recreate` it is stopped first, and nothing collects until the new one is up |
 | `PodNotReady` | The pod of the current spec exists and has not become ready yet. If its container exited once and is being restarted (a node that restarted, one out-of-memory kill), the message says so, with the exit code |
 | `ImagePullBackOff` | The pod cannot pull its image: wrong `spec.image`, a registry that needs credentials, or no network path to it |
 | `CrashLoopBackOff` | pgwatch keeps starting and exiting. See its last words with `kubectl logs -l pgpilot.io/monitor=<name> --previous` |

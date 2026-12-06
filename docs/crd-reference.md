@@ -306,6 +306,39 @@ spec:
       value: "-c statement_timeout=30s"
 ```
 
+### spec.rollout
+
+How the collector pod is replaced when the monitor, a metric library it
+lists, a Secret it reads or the operator itself changes.
+
+| Field | Type | Required | Default | Description |
+|-------|------|----------|---------|-------------|
+| `strategy` | string | no | | `RollingUpdate` or `Recreate`. Empty: the operator does not set the strategy of the Deployment, which is a rolling update unless something else changed it |
+
+- **`RollingUpdate`** starts the new pod first and stops the old one once
+  the new one is available. For that moment two collectors are connected to
+  the database, and a gRPC receiver gets every measurement twice. A change
+  whose pod cannot start (an image that cannot be pulled, a quota that is
+  used up) leaves the collector that runs in place.
+- **`Recreate`** stops the old pod first. A replacement then never has two
+  collectors connected, at the price of a gap in the measurements at every
+  one, and of no collector at all while a change cannot start: the monitor
+  reports `RolloutInProgress`, "with the Recreate strategy the pod of the
+  previous spec is stopped first, and no collector runs until then". Choose
+  it where the monitoring role has a `CONNECTION LIMIT` that two collectors
+  do not fit into, or where a quota has room for one pod.
+
+`Recreate` is no limit on connections. A pod on a node that cannot be
+reached is replaced outside any rollout and may still hold its sessions, a
+pod that is slow to stop holds them until it is gone, and a role's
+`CONNECTION LIMIT` refuses a connection: it does not make one collector wait
+for another.
+
+Changing the strategy replaces no pod. The operator sets it with an apply of
+its own (field manager `pgpilot-operator-rollout`), apart from the one that
+writes the Deployment. With the field empty it gives back what it set and
+leaves a strategy alone that was patched onto the Deployment by hand.
+
 ### spec.podMetadata / spec.serviceMetadata
 
 | Field | Type | Description |

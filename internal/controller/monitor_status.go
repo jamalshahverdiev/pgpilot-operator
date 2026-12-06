@@ -466,7 +466,13 @@ func collectorState(dep *appsv1.Deployment, pods []corev1.Pod) (ready bool, reas
 	}
 	message = fmt.Sprintf("Waiting for the collector pod of the current spec (%d of %d updated, %d available)",
 		st.UpdatedReplicas, want, st.AvailableReplicas)
-	if st.Replicas > st.UpdatedReplicas {
+	switch {
+	case dep.Spec.Strategy.Type == appsv1.RecreateDeploymentStrategyType:
+		// The pod of the previous spec is stopped first, whether or not
+		// it is gone yet.
+		message += "; with the Recreate strategy the pod of the previous spec is stopped first, " +
+			"and no collector runs until then"
+	case st.Replicas > st.UpdatedReplicas:
 		message += "; the pod of the previous spec keeps running until then"
 	}
 	return false, reasonRolloutInProgress, message

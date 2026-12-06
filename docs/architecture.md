@@ -145,7 +145,9 @@ One Deployment with one replica runs pgwatch for a monitor.
   packets). A minute outlasts that, so a collector that cannot deliver never
   counts as running, and never takes the place of one that can.
 - **Changes.** A changed configuration, changed credentials or a new image
-  replace the pod. The Deployment keeps Kubernetes' default strategy: the new
+  replace the pod. Unless the monitor says otherwise (`spec.rollout.strategy:
+  Recreate`, which stops the old pod first and accepts a gap for it), the
+  Deployment keeps Kubernetes' default strategy: the new
   pod is started first and the old one stopped when the new one is ready.
   For a moment two collectors query the database, and with the gRPC sink
   both send; with the gRPC sink alone that moment is the minute above. In return a change that cannot start (an image that cannot be

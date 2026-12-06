@@ -186,6 +186,8 @@ func (r *PgpilotMonitorReconciler) credentialsRetry() time.Duration {
 // role can do without the other three (InlineCredentialsDisabled).
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;patch;delete
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
+// Deployments are applied twice, both times as a patch: the Deployment as
+// fieldOwner, and its strategy alone as rolloutFieldOwner.
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 
 func (r *PgpilotMonitorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -377,10 +379,25 @@ func (r *PgpilotMonitorReconciler) sync(ctx context.Context, status *monitorStat
 		Config:      configHash,
 		Credentials: creds.version,
 	}, builder.RunAsUser(r.CollectorRunAsUser.RunAsUserIn(monitor.Namespace)), builder.Image(image))
+	// The strategy of the Deployment is not part of what is applied here:
+	// see rolloutFieldOwner. Where the monitor asks for one, the Deployment
+	// it has gets it before its pod template changes.
+	describe := describer(deployment)
+	if stop := describe(r.strategyBeforeTheRollout(ctx, monitor)); stop != nil {
+		return *stop
+	}
 	if stop := r.apply(ctx, monitor, deployment); stop != nil {
 		return *stop
 	}
 	status.collectorApplied = true
+	strategy, err := r.strategyAfterTheRollout(ctx, monitor, deployment)
+	if stop := describe(err); stop != nil {
+		return *stop
+	}
+	// For what is said of a rollout below. The rest of the Deployment stays
+	// as the apply returned it: a strategy replaces no pod, and whether the
+	// Deployment controller has seen the pod template is asked of that.
+	deployment.Spec.Strategy = strategy
 
 	// --- Step 6: Service and ServiceMonitor, for the Prometheus sink. ---
 	if stop := r.syncScrapeTargets(ctx, status); stop != nil {
