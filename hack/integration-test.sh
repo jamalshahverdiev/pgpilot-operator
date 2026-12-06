@@ -76,12 +76,13 @@ scrape() {
     --raw "/api/v1/namespaces/${MONITOR_NS}/services/${COLLECTOR}:9187/proxy/metrics" 2>/dev/null
 }
 
-# has_series <name> <minimum>: the collector serves one series of that name
-# for the monitor, with its namespace, and a value of at least the minimum.
+# has_series <name> <minimum> [dbname]: the collector serves one series of
+# that name for the monitor (or for the dbname given, that of an additional
+# database), with its namespace, and a value of at least the minimum.
 # A sample is `name{labels} value timestamp`: the value is what follows the
 # labels, not the last field.
 has_series() {
-  scrape | awk -v name="$1" -v min="$2" -v db="dbname=\"${MONITOR}\"" -v ns="namespace=\"${MONITOR_NS}\"" '
+  scrape | awk -v name="$1" -v min="$2" -v db="dbname=\"${3:-$MONITOR}\"" -v ns="namespace=\"${MONITOR_NS}\"" '
     index($0, name "{") == 1 && index($0, db) && index($0, ns) {
       n++
       rest = $0
@@ -229,6 +230,13 @@ if retry "$SERIES_TIMEOUT" has_series pgwatch_e2e_orders_total 1000; then
   ok "the metric of the library is served: its SQL ran in the database"
 else
   fail "no pgwatch_e2e_orders_total: the metric of the library is not collected"
+fi
+# The monitor lists a second database of the server, read by the same pod.
+if retry "$SERIES_TIMEOUT" has_series pgwatch_instance_up 1 "${MONITOR}_maintenance" &&
+  retry "$SERIES_TIMEOUT" has_series pgwatch_db_size_size_b 1 "${MONITOR}_maintenance"; then
+  ok "the additional database is collected by the same collector, under dbname=${MONITOR}_maintenance"
+else
+  fail "no series for dbname=${MONITOR}_maintenance: the additional database of the monitor is not collected"
 fi
 
 # ---------------------------------------------------------------------------

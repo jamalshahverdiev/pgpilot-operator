@@ -28,6 +28,15 @@
   additional database is collected and said in a `ServerLevelMetric` event,
   and so are, in a `SharedStorageName` event, two built-in metrics that
   pgwatch stores under one name, of which the Prometheus sink exports one.
+- What a single database of a monitor does is in its series, not in the
+  status of the monitor: [troubleshooting.md](docs/troubleshooting.md#one-database-of-a-monitor-is-missing-or-stale)
+  says what a database that cannot be reached, a statement that fails and a
+  database with nothing to measure look like, and
+  [observability.md](docs/observability.md#alerts-for-the-databases-of-a-monitor)
+  has the alerts. A database the role cannot connect to does not hold back
+  the others, and is collected again within two minutes of being let in.
+- The example dashboard lists additional databases in its `dbname` variable,
+  which was filled from the size of a database alone.
 - `kubectl get pm -o wide` has a `DATABASES` column, from the new
   `status.databases`: how many databases the collector of the monitor reads.
 - A monitor without additional databases is rendered as before.

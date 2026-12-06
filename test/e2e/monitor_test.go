@@ -80,9 +80,21 @@ func scrape() (string, error) {
 // sample returns the value of the series of a metric that the monitor's
 // database reports, and the labels of that series.
 func sample(g Gomega, metrics, name string) (value float64, labels string) {
-	series := regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(name)+`\{([^}]*)\} (\S+)`).
-		FindAllStringSubmatch(metrics, -1)
-	g.Expect(series).To(HaveLen(1), "series %s among what pgwatch serves:\n%s", name, pgwatchLines(metrics, name, 60))
+	return sampleOf(g, metrics, name, monitorName)
+}
+
+// sampleOf returns the series of a metric under one dbname: that of the
+// monitor, or of one of its additional databases.
+func sampleOf(g Gomega, metrics, name, dbname string) (value float64, labels string) {
+	var series [][]string
+	for _, found := range regexp.MustCompile(`(?m)^`+regexp.QuoteMeta(name)+`\{([^}]*)\} (\S+)`).
+		FindAllStringSubmatch(metrics, -1) {
+		if strings.Contains(found[1], `dbname="`+dbname+`"`) {
+			series = append(series, found)
+		}
+	}
+	g.Expect(series).To(HaveLen(1), "series %s of %s among what pgwatch serves:\n%s",
+		name, dbname, pgwatchLines(metrics, name, 60))
 	value, err := strconv.ParseFloat(series[0][2], 64)
 	g.Expect(err).NotTo(HaveOccurred(), "the value of %s", name)
 	return value, series[0][1]
@@ -248,6 +260,39 @@ func monitorOfARealDatabase() {
 			g.Expect(metrics).NotTo(ContainSubstring("pgwatch_e2e_users_total"),
 				"a metric the library does not have yet")
 		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+	})
+
+	// The monitor lists a second database of the server. It is read by the
+	// same pod, through a connection of its own, and its series carry a
+	// dbname of their own.
+	It("serves the additional database of the monitor from the same collector", func() {
+		const additional = monitorName + "_maintenance"
+		Eventually(func(g Gomega) {
+			metrics, err := scrape()
+			g.Expect(err).NotTo(HaveOccurred(), "the metrics of the collector")
+
+			up, labels := sampleOf(g, metrics, "pgwatch_instance_up", additional)
+			g.Expect(up).To(BeEquivalentTo(1), "pgwatch_instance_up of the additional database")
+			// The namespace, and the tag of spec.database.
+			g.Expect(labels).To(ContainSubstring(`namespace="` + monitorNamespace + `"`))
+			g.Expect(labels).To(ContainSubstring(`env="e2e"`))
+
+			// What it lists is measured in that database, not in the
+			// database of the monitor: the two have different sizes.
+			size, _ := sampleOf(g, metrics, "pgwatch_db_size_size_b", additional)
+			ofTheMonitor, _ := sample(g, metrics, "pgwatch_db_size_size_b")
+			g.Expect(size).To(BeNumerically(">", 0))
+			g.Expect(size).NotTo(Equal(ofTheMonitor), "the size of the additional database is that of the monitor's")
+
+			// And what spec.metrics collects is not collected from it.
+			g.Expect(metrics).NotTo(MatchRegexp(`(?m)^pgwatch_e2e_orders_total\{[^}]*dbname="` + additional + `"`))
+			g.Expect(metrics).NotTo(MatchRegexp(`(?m)^pgwatch_wal_[a-z_]+\{[^}]*dbname="` + additional + `"`))
+		}, 3*time.Minute, 2*time.Second).Should(Succeed())
+
+		pods, err := kubectl("get", "pods", "-n", monitorNamespace, "-l", "pgpilot.io/monitor="+monitorName,
+			"--field-selector=status.phase=Running", "-o", "name")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(strings.Fields(pods)).To(HaveLen(1), "one collector pod for the two databases")
 	})
 
 	It("collects a metric added to the library, without the monitor being touched", func() {

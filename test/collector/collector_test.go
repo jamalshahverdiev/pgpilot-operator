@@ -611,6 +611,9 @@ type sample struct {
 	name   string
 	labels map[string]string
 	value  float64
+	// at is the time pgwatch gives the sample, in milliseconds, 0 for a
+	// sample without one.
+	at int64
 }
 
 type samples []sample
@@ -647,6 +650,11 @@ func parseSamples(text string) (samples, error) {
 			return nil, fmt.Errorf("sample value: %w in: %s", err, line)
 		}
 		s.value = value
+		if len(fields) > 1 {
+			if s.at, err = strconv.ParseInt(fields[1], 10, 64); err != nil {
+				return nil, fmt.Errorf("sample timestamp: %w in: %s", err, line)
+			}
+		}
 		out = append(out, s)
 	}
 	return out, nil

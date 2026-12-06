@@ -54,8 +54,9 @@ nothing but its own.
 ## Dashboard
 
 The imported dashboard has five row-groups. It selects by `namespace` and
-`dbname`, the two labels every series of a monitor carries (the namespace and
-the name of the monitor), and shows what pgwatch's metrics add: `table_name`,
+`dbname`, the two labels every series of a monitor carries (the namespace,
+and the name of the monitor, or `<monitor>_<name>` for an additional
+database), and shows what pgwatch's metrics add: `table_name`,
 `query`, `locktype`. The monitors of the test rig also set the `customTags`
 `env` and `instance` (`hack/testdb/setup.sh`); the dashboard does not use
 them, and Prometheus stores the second as `exported_instance`, because
