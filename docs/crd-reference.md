@@ -142,7 +142,7 @@ spec:
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
 | `name` | string | yes | | Tells the databases of the monitor apart, and is part of the `dbname` label of the series: `<monitor>_<name>`. Lower-case letters, digits, `-` and `_`, starting and ending with a letter or digit; max 63 chars; each name once. Changing it starts new series |
-| `database` | string | yes | | Name of the database on the server of `spec.database`. 1-63 chars. Each database once, and not the one of `spec.database` |
+| `database` | string | yes | | Name of the database on the server of `spec.database`. At most 63 bytes, the longest name PostgreSQL has. Each database once, and not the one of `spec.database` |
 | `metrics.builtin` | []BuiltinMetric | no* | | Metrics of pgwatch by name, each name once; max 64 |
 | `metrics.builtin[].name` | string | yes | | Name of a metric in pgwatch's registry, such as `table_stats`. A lower-case identifier, max 63 chars |
 | `metrics.builtin[].interval` | duration | yes | | How often it is collected, such as `5m`. At least `1s` |
@@ -162,9 +162,19 @@ that is the place for what describes the whole server: WAL, replication,
 checkpoints, the settings. An additional database lists what differs from one
 database to the next, such as the statistics of tables and indexes. It has no
 preset, because every preset of pgwatch holds metrics of the whole server,
-which would be collected and exported once more for each database. A metric
-pgwatch marks as one of the whole server is collected where it is listed all
-the same, and the operator says so in a `ServerLevelMetric` event.
+which would be collected and exported once more for each database. Such a
+metric is collected where it is listed all the same. For those pgwatch's
+registry marks as metrics of the instance (`wal`, `bgwriter`, `replication`,
+`archiver`, ...) the operator says so in a `ServerLevelMetric` event; the
+registry does not mark all of them (`checkpointer`, `settings`, `wal_stats`
+are not), so the event is a hint and no complete check.
+
+Some metrics of pgwatch are stored under one name: the `reco_*` metrics as
+`recommendations`, `table_stats_approx` as `table_stats`, `db_size_approx` as
+`db_size`, `stat_statements_no_query_text` as `stat_statements`. On the
+Prometheus sink two of them, listed for one database, replace each other at
+every collection, and only one is exported; the operator says so in a
+`SharedStorageName` event. List one of them. (A gRPC receiver gets them all.)
 
 The names under `builtin` are checked against the registry of the pgwatch
 release the operator is built for. One it does not have, and one that belongs
@@ -197,16 +207,27 @@ monitor has no underscore, so such a `dbname` is never that of another
 monitor. The operator has `instance_up` collected from every additional
 database, every minute unless the entry lists it with an interval of its own:
 `pgwatch_instance_up{dbname="<monitor>_<name>"}` says whether that database
-can be reached.
+can be reached. While pgwatch cannot connect to a database, the `0` it writes
+carries the `dbname` alone, without the namespace and the tags, as it does
+for the database of the monitor: see
+[observability.md](observability.md#prometheus-annotation-based-discovery).
 
 **Connections.** Every database is a connection pool of its own in the
-collector: at least one session each, and at most as many as pgwatch opens
-for one database at a time, which is 4 unless `PW_MAX_PARALLEL_CONNECTIONS_PER_DB`
-in `spec.env` says otherwise (that number holds for every database of the
-collector; pgwatch has no limit for one of them). A monitor with two
-additional databases can therefore hold up to 12 sessions of its role, and 24
-while its pod is being replaced, unless
+collector, of at most as many sessions as pgwatch opens for one database at a
+time: 4 unless `PW_MAX_PARALLEL_CONNECTIONS_PER_DB` in `spec.env` says
+otherwise (that number holds for every database of the collector; pgwatch has
+no limit for one of them). Usually a database has one session while it is
+collected and none in between, because pgwatch closes a session that is idle.
+A monitor with two additional databases can therefore hold up to 12 sessions
+of its role, and 24 while its pod is being replaced, unless
 [`spec.rollout.strategy`](#specrollout) is `Recreate`.
+
+**Time limits.** Each database is collected in a loop of its own, with the
+[time limit](#query-time) of its own intervals. The `instance_up` the
+operator adds counts among them: unless the entry lists `instance_up` with a
+longer interval, the metrics of an additional database that are due together
+share a limit of 60 seconds, whatever their intervals. A slow statement in
+one database does not hold back the others.
 
 **Changes.** Adding, changing or removing a database replaces the collector
 pod, and with it the collection from all of them. The order of the list does
@@ -387,8 +408,12 @@ What they are for, and what not:
   `PGDATABASE` and `PGSSLMODE` change nothing. Neither does `PGAPPNAME`:
   pgwatch names its sessions itself;
 - settings of pgwatch that have no field of their own, such as
-  `PW_MIN_DB_SIZE_MB` or `PW_INSTANCE_LEVEL_CACHE_MAX_SECONDS`. An option the
-  operator passes on the command line wins over its variable, and the
+  `PW_MIN_DB_SIZE_MB` or `PW_MAX_PARALLEL_CONNECTIONS_PER_DB`. They hold for
+  every database of the collector: `PW_MIN_DB_SIZE_MB` also leaves out an
+  additional database that is smaller. An option the
+  operator passes on the command line wins over its variable
+  (`PW_INSTANCE_LEVEL_CACHE_MAX_SECONDS` for a monitor with additional
+  databases, where the operator turns that cache off), and the
   options of the sinks the operator does not use (`PW_BATCHING_DELAY`,
   `PW_RETENTION`, ...) change nothing;
 - a proxy for the gRPC sink (`HTTPS_PROXY`, `NO_PROXY`).
@@ -552,18 +577,20 @@ the interval.
 
 #### Query time
 
-pgwatch 6 collects all metrics of a monitor in one loop over a single
+pgwatch 6 collects all metrics of a database in one loop over a single
 connection: the metrics that are due at the same moment are sent to the server
-together. Two consequences for custom metrics:
+together. (A monitor is one database unless it has
+[additional databases](#specadditionaldatabases), each of which has a loop
+and a connection of its own.) Two consequences for custom metrics:
 
 - The metrics of one batch share one time limit: 30 seconds, or the greatest
-  common divisor of all the monitor's intervals if that is longer (30 or 60
-  seconds with most presets). What has not finished by then is cancelled, on
+  common divisor of all the intervals of that database if that is longer (30
+  or 60 seconds with most presets). What has not finished by then is cancelled, on
   the server as well, and tried again alone; the limit is then the metric's
   own `interval`, at least 30 seconds. A query slower than the first limit
   therefore runs twice at every collection. One slower than the second never
   produces data; with pgwatch 5 it did, late.
-- While a slow query runs, the other metrics of the same monitor wait,
+- While a slow query runs, the other metrics of the same database wait,
   `pgwatch_instance_up` included. A long `interval` does not isolate a slow
   metric, it only makes the wait rarer.
 

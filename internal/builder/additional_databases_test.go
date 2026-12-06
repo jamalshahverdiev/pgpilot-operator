@@ -299,7 +299,7 @@ func TestAdditionalDatabases_TheInstanceLevelCacheIsOff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name := range perDatabaseInstanceLevel {
+	for name, shows := range perDatabaseInstanceLevel {
 		var definition struct {
 			SQLs map[int]string `yaml:"sqls"`
 		}
@@ -312,10 +312,104 @@ func TestAdditionalDatabases_TheInstanceLevelCacheIsOff(t *testing.T) {
 			t.Fatal(err)
 		}
 		for version, statement := range definition.SQLs {
-			if !strings.Contains(statement, "current_database()") {
-				t.Errorf("%s for PostgreSQL %d no longer reads current_database(): it is a metric of the server", name, version)
+			if !strings.Contains(statement, shows) {
+				t.Errorf("%s for PostgreSQL %d no longer reads %s: is it a metric of the server now?", name, version, shows)
 			}
 		}
+	}
+	// And the other way round: a metric marked instance-level that reads the
+	// current database or its catalog of relations, and is not on the list,
+	// would be announced as one of the whole server.
+	for name := range registry.instanceLevel {
+		var definition struct {
+			SQLs map[int]string `yaml:"sqls"`
+		}
+		if err := registry.metrics[name].Decode(&definition); err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range definition.SQLs {
+			_, listed := perDatabaseInstanceLevel[name]
+			if !listed && (strings.Contains(statement, "current_database()") || strings.Contains(statement, "pg_class")) {
+				t.Errorf("%s is marked instance-level and answers for the database it is asked in: put it on the list", name)
+				break
+			}
+		}
+	}
+}
+
+// The source of an additional database is that of spec.database in all but
+// the database: also where the server does not listen on the default port.
+func TestAdditionalDatabases_KeepThePortOfTheServer(t *testing.T) {
+	monitor := withDatabases(newTestMonitor())
+	monitor.Spec.Database.Port = 6543
+	monitor.Spec.Database.SSLMode = pgpilotv1.SSLModeVerifyFull
+	for _, source := range rawSources(t, monitor, MergedMetrics{Preset: "basic"}) {
+		connStr, _ := source["conn_str"].(string)
+		if !strings.HasPrefix(connStr, "postgresql://pg.example.com:6543/") || !strings.HasSuffix(connStr, "?sslmode=verify-full") {
+			t.Errorf("source %v connects with %q", source["name"], connStr)
+		}
+	}
+}
+
+// A preset, definitions of the monitor's own and additional databases: the
+// source of spec.database is what it is without the databases, the preset
+// written out next to the monitor's metrics, and the one metrics file serves
+// them all.
+func TestAdditionalDatabases_NextToAPresetAndMetricsOfTheMonitorsOwn(t *testing.T) {
+	merged := MergedMetrics{
+		Preset:      "basic",
+		Intervals:   map[string]int{"queue_depth": 30},
+		Definitions: map[string]MetricDef{"queue_depth": {SQLs: map[int]string{14: "select 1 as depth"}}},
+	}
+	alone := rawSource(t, newTestMonitor(), merged)
+	sources := rawSources(t, withDatabases(newTestMonitor()), merged)
+	if len(sources) != 3 || !reflect.DeepEqual(sources[0], alone) {
+		t.Fatalf("the source of spec.database is\n%v\nand without additional databases\n%v", sources[0], alone)
+	}
+	own, _ := sources[0]["custom_metrics"].(map[string]any)
+	if own["queue_depth"] != 30.0 || own["db_stats"] != 60.0 || sources[0]["preset_metrics"] != nil {
+		t.Errorf("spec.database does not collect its preset next to its own metric: %v", sources[0])
+	}
+	for _, source := range sources[1:] {
+		metrics, _ := source["custom_metrics"].(map[string]any)
+		if _, has := metrics["queue_depth"]; has || metrics["db_stats"] != nil {
+			t.Errorf("an additional database collects the metrics of spec.metrics: %v", metrics)
+		}
+	}
+	withFile, _, err := BuildConfigMap(withDatabases(newTestMonitor()), merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutDatabases, _, err := BuildConfigMap(newTestMonitor(), merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The registry was in the file for the preset already.
+	if withFile.Data[MetricsKey] != withoutDatabases.Data[MetricsKey] {
+		t.Error("additional databases change the metrics file of a monitor with a preset and metrics of its own")
+	}
+}
+
+func TestSharedStorageNames(t *testing.T) {
+	monitor := newTestMonitor()
+	if got := SharedStorageNames(monitor, MergedMetrics{}); got != nil {
+		t.Errorf("a monitor without additional databases: %v", got)
+	}
+	monitor.Spec.AdditionalDatabases = []pgpilotv1.AdditionalDatabase{
+		additional("b", "two", builtin("table_stats", time.Minute), builtin("index_stats", time.Minute)),
+		additional("a", "one", builtin("table_stats_approx", time.Minute), builtin("reco_nested_views", time.Hour),
+			builtin("table_stats", time.Minute), builtin("reco_drop_index", time.Hour)),
+		// A definition of the database's own is stored under its own name.
+		listing(additional("c", "three", builtin("table_stats", time.Minute)), "tables"),
+	}
+	libraries := []pgpilotv1.PgpilotMetricLibrary{libraryOf("tables", definition("table_stats_approx", "select 1", 0))}
+	want := []SharedStorageName{
+		{Database: "a", StorageName: "recommendations", Metrics: []string{"reco_drop_index", "reco_nested_views"}},
+		{Database: "a", StorageName: "table_stats", Metrics: []string{"table_stats", "table_stats_approx"}},
+	}
+	got := SharedStorageNames(monitor, MergeMonitorMetrics(monitor, libraries))
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("SharedStorageNames = %+v, want %+v", got, want)
 	}
 }
 
@@ -401,7 +495,7 @@ func TestServerLevelMetrics(t *testing.T) {
 		additional("b", "two", builtin("wal", time.Minute), builtin("table_stats", time.Minute),
 			builtin("bgwriter", time.Minute)),
 		additional("a", "one", builtin("datfrozenxid", time.Minute), builtin("replication", time.Minute),
-			builtin("no_such_metric", time.Minute)),
+			builtin("no_such_metric", time.Minute), builtin("buffercache_by_type", time.Minute)),
 	}
 	want := []ServerLevelMetric{{"a", "replication"}, {"b", "bgwriter"}, {"b", "wal"}}
 	if got := ServerLevelMetrics(monitor); !slices.Equal(got, want) {

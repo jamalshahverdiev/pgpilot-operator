@@ -550,10 +550,11 @@ type AdditionalDatabase struct {
 	Name string `json:"name"`
 
 	// database is the name of the database, on the server of
-	// spec.database. The role of the monitor has to be allowed to connect
-	// to it.
+	// spec.database: at most 63 bytes, the longest name PostgreSQL has.
+	// The role of the monitor has to be allowed to connect to it.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:XValidation:rule="size(bytes(self)) <= 63",message="database must be at most 63 bytes, the longest name PostgreSQL has"
 	Database string `json:"database"`
 
 	// metrics selects what is collected from this database.
@@ -647,9 +648,9 @@ type PgpilotMonitorSpec struct {
 	// checkpoints, ...). An additional database lists the metrics that
 	// differ between databases, such as table and index statistics.
 	//
-	// Every database is at least one more connection of the collector,
-	// and up to as many as pgwatch opens for one database at a time (four
-	// unless PW_MAX_PARALLEL_CONNECTIONS_PER_DB says otherwise in
+	// Every database is a connection pool of its own in the collector, of
+	// up to as many sessions as pgwatch opens for one database at a time
+	// (four unless PW_MAX_PARALLEL_CONNECTIONS_PER_DB says otherwise in
 	// spec.env). While the pod is being replaced there are two collectors
 	// unless spec.rollout.strategy is Recreate.
 	//
